@@ -1,0 +1,414 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { DisplayCanvas } from '../components/DisplayCanvas';
+import type { BgPreset, FontSize, Layout, Screen3Data, TextAlign, Widget, WidgetType } from '../types';
+
+interface Props {
+  layout: Layout;
+  s1Data: Record<string, string | number>;
+  s3Data: Screen3Data;
+  sparkHistories: Record<string, number[]>;
+  knownSensorKeys: string[];
+  onLivePreview: (layout: Layout) => void;
+  onSaveLayout: (layout: Layout) => Promise<void>;
+  onResetLayout: () => Promise<void>;
+}
+
+const FONT_SIZES: FontSize[] = [12, 14, 16, 20, 28, 36];
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function snap(v: number, grid: number): number {
+  return grid > 1 ? Math.round(v / grid) * grid : Math.round(v);
+}
+
+export function EditorTab({
+  layout,
+  s1Data,
+  s3Data,
+  sparkHistories,
+  knownSensorKeys,
+  onLivePreview,
+  onSaveLayout,
+  onResetLayout,
+}: Props) {
+  const [draft, setDraft] = useState<Layout>(layout);
+  const [selectedId, setSelectedId] = useState<string | null>(layout.widgets[0]?.id ?? null);
+  const [gridSnap, setGridSnap] = useState<number>(4);
+  const [saving, setSaving] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const debounceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setDraft(layout);
+  }, [layout]);
+
+  const pushDraft = (next: Layout) => {
+    setDraft(next);
+    if (debounceRef.current !== null) clearTimeout(debounceRef.current);
+    debounceRef.current = window.setTimeout(() => onLivePreview(next), 150);
+  };
+
+  const selected = draft.widgets.find((w) => w.id === selectedId) ?? null;
+
+  const updateWidget = (id: string, patch: Partial<Widget>) => {
+    const nextWidgets = draft.widgets.map((w) => {
+      if (w.id !== id) return w;
+      const merged = { ...w, ...patch };
+      merged.w = clamp(merged.w, 8, 320);
+      merged.h = clamp(merged.h, 8, 226);
+      merged.x = clamp(merged.x, 0, 320 - merged.w);
+      merged.y = clamp(merged.y, 0, 226 - merged.h);
+      return merged;
+    });
+    pushDraft({ ...draft, widgets: nextWidgets });
+  };
+
+  const onPointerDown = (e: PointerEvent, w: Widget, mode: 'move' | 'resize') => {
+    e.preventDefault();
+    setSelectedId(w.id);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origX = w.x;
+    const origY = w.y;
+    const origW = w.w;
+    const origH = w.h;
+    const scale = 2;
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = (ev.clientX - startX) / scale;
+      const dy = (ev.clientY - startY) / scale;
+      if (mode === 'move') {
+        const nx = clamp(snap(origX + dx, gridSnap), 0, 320 - origW);
+        const ny = clamp(snap(origY + dy, gridSnap), 0, 226 - origH);
+        updateWidget(w.id, { x: nx, y: ny });
+      } else {
+        const nw = clamp(snap(origW + dx, gridSnap), 10, 320 - origX);
+        const nh = clamp(snap(origH + dy, gridSnap), 10, 226 - origY);
+        updateWidget(w.id, { w: nw, h: nh });
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const addWidget = (type: WidgetType) => {
+    if (draft.widgets.length >= 24) {
+      setStatusMsg('Max 24 widgets reached');
+      return;
+    }
+    const id = `w_${type}_${Date.now().toString().slice(-4)}`;
+    const base: Widget = {
+      id,
+      type,
+      x: 20,
+      y: 20,
+      w: type === 'arc' ? 76 : type === 'bar' ? 90 : type === 'panel' ? 120 : 96,
+      h: type === 'arc' ? 76 : type === 'bar' ? 12 : type === 'sparkline' ? 40 : type === 'clock' ? 38 : 22,
+      color: '#38BDF8',
+      track: '#333A45',
+      ...(type === 'label' ? { sensor: 'cpu_temp', fmt: '{:.1}°C', font: 14 as FontSize, align: 'left' as TextAlign } : {}),
+      ...(type === 'arc' || type === 'bar' || type === 'sparkline' ? { sensor: 'cpu_percent', min: 0, max: 100, width: 10 } : {}),
+      ...(type === 'clock' ? { font: 36 as FontSize, align: 'right' as TextAlign } : {}),
+      ...(type === 'panel' ? { color: '#16181D', opa: 190, border: 1, radius: 8 } : {}),
+    };
+    const next = { ...draft, ver: draft.ver + 1, widgets: [...draft.widgets, base] };
+    setSelectedId(id);
+    pushDraft(next);
+  };
+
+  const deleteSelected = () => {
+    if (!selected) return;
+    const remaining = draft.widgets.filter((w) => w.id !== selected.id);
+    setSelectedId(remaining[0]?.id ?? null);
+    pushDraft({ ...draft, ver: draft.ver + 1, widgets: remaining });
+  };
+
+  const saveToDevice = async () => {
+    setSaving(true);
+    setStatusMsg(null);
+    try {
+      const saved = { ...draft, ver: draft.ver + 1 };
+      await onSaveLayout(saved);
+      setStatusMsg('Saved to ESP32 flash');
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Save failed');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const allKeys = Array.from(
+    new Set([
+      'cpu_percent',
+      'cpu_temp',
+      'cpu_watt',
+      'gpu_percent',
+      'gpu_temp',
+      'gpu_watt',
+      'fps',
+      'ram_used',
+      'vram_used',
+      'gpu_clock',
+      'cpu_rpm',
+      'gpu_rpm',
+      'case_rpm',
+      'slot1',
+      'slot2',
+      'slot3',
+      'slot4',
+      'slot5',
+      'slot6',
+      ...knownSensorKeys,
+    ])
+  ).sort();
+
+  return (
+    <div class="editor-grid">
+      <div class="glass-card">
+        <div class="card-title">
+          <span>Screen 1 Live Visual Editor ({draft.widgets.length}/24)</span>
+          <div class="row">
+            <label style={{ fontSize: '12px', color: 'var(--muted)' }}>
+              Grid:
+              <select
+                value={gridSnap}
+                onChange={(e) => setGridSnap(Number((e.target as HTMLSelectElement).value))}
+                style={{ marginLeft: '6px' }}
+              >
+                <option value={1}>Off</option>
+                <option value={4}>4 px</option>
+                <option value={8}>8 px</option>
+              </select>
+            </label>
+            <button type="button" class="btn" onClick={onResetLayout}>Reset Default</button>
+            <button type="button" class="btn primary" disabled={saving} onClick={saveToDevice}>
+              {saving ? 'Saving...' : 'Save to ESP32'}
+            </button>
+          </div>
+        </div>
+
+        <div class="row" style={{ marginBottom: '12px' }}>
+          {(['label', 'arc', 'bar', 'sparkline', 'clock', 'panel'] as WidgetType[]).map((t) => (
+            <button key={t} type="button" class="btn" onClick={() => addWidget(t)}>
+              + {t}
+            </button>
+          ))}
+          {statusMsg && <span class="pill">{statusMsg}</span>}
+        </div>
+
+        <DisplayCanvas
+          screenId={0}
+          scale={2}
+          layout={draft}
+          s1Data={s1Data}
+          s2Rows={[]}
+          s3Data={s3Data}
+          downHistory={[]}
+          upHistory={[]}
+          sparkHistories={sparkHistories}
+          selectedId={selectedId}
+          gridSnap={gridSnap}
+          onWidgetPointerDown={onPointerDown}
+        />
+
+        <div style={{ marginTop: '12px' }} class="row">
+          <div class="field" style={{ marginBottom: 0 }}>
+            <label>Background Preset</label>
+            <select
+              value={draft.bg}
+              onChange={(e) =>
+                pushDraft({ ...draft, bg: (e.target as HTMLSelectElement).value as BgPreset })
+              }
+            >
+              <option value="slate">Slate (Baked Flash)</option>
+              <option value="obsidian_gold">Obsidian Gold (Baked Flash)</option>
+              <option value="none">Solid Color Only</option>
+            </select>
+          </div>
+          <div class="field" style={{ marginBottom: 0 }}>
+            <label>Solid Background Color</label>
+            <input
+              type="color"
+              value={draft.bg_color}
+              onInput={(e) => pushDraft({ ...draft, bg_color: (e.target as HTMLInputElement).value })}
+            />
+          </div>
+        </div>
+      </div>
+
+      <div class="glass-card">
+        <div class="card-title">
+          <span>{selected ? `Inspector · ${selected.type}` : 'Inspector'}</span>
+          {selected && (
+            <button type="button" class="btn danger" onClick={deleteSelected}>
+              Delete
+            </button>
+          )}
+        </div>
+
+        {!selected ? (
+          <div style={{ color: 'var(--muted)', fontSize: '13px' }}>
+            Click a widget on the canvas to move, resize, or edit its binding.
+          </div>
+        ) : (
+          <div>
+            <div class="field-2col">
+              <div class="field">
+                <label>X</label>
+                <input
+                  type="number"
+                  value={selected.x}
+                  onInput={(e) => updateWidget(selected.id, { x: Number((e.target as HTMLInputElement).value) })}
+                />
+              </div>
+              <div class="field">
+                <label>Y</label>
+                <input
+                  type="number"
+                  value={selected.y}
+                  onInput={(e) => updateWidget(selected.id, { y: Number((e.target as HTMLInputElement).value) })}
+                />
+              </div>
+              <div class="field">
+                <label>Width</label>
+                <input
+                  type="number"
+                  value={selected.w}
+                  onInput={(e) => updateWidget(selected.id, { w: Number((e.target as HTMLInputElement).value) })}
+                />
+              </div>
+              <div class="field">
+                <label>Height</label>
+                <input
+                  type="number"
+                  value={selected.h}
+                  onInput={(e) => updateWidget(selected.id, { h: Number((e.target as HTMLInputElement).value) })}
+                />
+              </div>
+            </div>
+
+            {selected.type !== 'clock' && selected.type !== 'panel' && (
+              <div class="field">
+                <label>Sensor Binding</label>
+                <select
+                  value={selected.sensor ?? ''}
+                  onChange={(e) =>
+                    updateWidget(selected.id, { sensor: (e.target as HTMLSelectElement).value || undefined })
+                  }
+                >
+                  <option value="">(Static Text)</option>
+                  {allKeys.map((k) => (
+                    <option key={k} value={k}>{k}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {selected.type === 'label' && !selected.sensor && (
+              <div class="field">
+                <label>Static Text</label>
+                <input
+                  type="text"
+                  value={selected.text ?? ''}
+                  onInput={(e) => updateWidget(selected.id, { text: (e.target as HTMLInputElement).value })}
+                />
+              </div>
+            )}
+
+            {selected.type === 'label' && selected.sensor && (
+              <div class="field">
+                <label>Format Template ({'{}'} or {'{:.1}'})</label>
+                <input
+                  type="text"
+                  value={selected.fmt ?? '{}'}
+                  onInput={(e) => updateWidget(selected.id, { fmt: (e.target as HTMLInputElement).value })}
+                />
+              </div>
+            )}
+
+            {(selected.type === 'label' || selected.type === 'clock') && (
+              <div class="field-2col">
+                <div class="field">
+                  <label>Font Size</label>
+                  <select
+                    value={selected.font ?? 14}
+                    onChange={(e) =>
+                      updateWidget(selected.id, { font: Number((e.target as HTMLSelectElement).value) as FontSize })
+                    }
+                  >
+                    {FONT_SIZES.map((sz) => (
+                      <option key={sz} value={sz}>{sz} px</option>
+                    ))}
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Align</label>
+                  <select
+                    value={selected.align ?? 'left'}
+                    onChange={(e) =>
+                      updateWidget(selected.id, { align: (e.target as HTMLSelectElement).value as TextAlign })
+                    }
+                  >
+                    <option value="left">Left</option>
+                    <option value="center">Center</option>
+                    <option value="right">Right</option>
+                  </select>
+                </div>
+              </div>
+            )}
+
+            <div class="field-2col">
+              <div class="field">
+                <label>Primary Color</label>
+                <input
+                  type="color"
+                  value={selected.color ?? '#FFFFFF'}
+                  onInput={(e) => updateWidget(selected.id, { color: (e.target as HTMLInputElement).value })}
+                />
+              </div>
+              {(selected.type === 'arc' || selected.type === 'bar' || selected.type === 'panel') && (
+                <div class="field">
+                  <label>Track / Border</label>
+                  <input
+                    type="color"
+                    value={selected.track ?? '#515151'}
+                    onInput={(e) => updateWidget(selected.id, { track: (e.target as HTMLInputElement).value })}
+                  />
+                </div>
+              )}
+            </div>
+
+            {(selected.type === 'arc' || selected.type === 'bar' || selected.type === 'sparkline') && (
+              <div class="field-2col">
+                <div class="field">
+                  <label>Min</label>
+                  <input
+                    type="number"
+                    value={selected.min ?? 0}
+                    onInput={(e) => updateWidget(selected.id, { min: Number((e.target as HTMLInputElement).value) })}
+                  />
+                </div>
+                <div class="field">
+                  <label>Max</label>
+                  <input
+                    type="number"
+                    value={selected.max ?? 100}
+                    onInput={(e) => updateWidget(selected.id, { max: Number((e.target as HTMLInputElement).value) })}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

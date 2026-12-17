@@ -1,0 +1,205 @@
+use crate::config::{save_config, AppConfig};
+use crate::serial::DeviceStatus;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tokio::sync::RwLock;
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const TASK_NAME: &str = "ESP32HWM_V2_AutoStart";
+
+pub fn set_run_on_startup(enable: bool) -> Result<(), String> {
+    if enable {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let tr = format!("\"{}\"", exe.display());
+        let out = Command::new("schtasks")
+            .args([
+                "/create",
+                "/tn",
+                TASK_NAME,
+                "/tr",
+                &tr,
+                "/sc",
+                "onlogon",
+                "/rl",
+                "highest",
+                "/f",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+    } else {
+        let out = Command::new("schtasks")
+            .args(["/delete", "/tn", TASK_NAME, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| e.to_string())?;
+        // Ignore "cannot find the file specified" when deleting a non-existent task
+        if !out.status.success() && out.status.code() != Some(1) {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+    }
+    Ok(())
+}
+
+pub fn open_dashboard_in_browser(port: u16) {
+    let url = format!("http://127.0.0.1:{port}");
+    let _ = Command::new("cmd")
+        .args(["/C", "start", "", &url])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+fn load_tray_icon() -> tray_icon::Icon {
+    let ico_bytes = include_bytes!("../../../assets/icon.ico");
+    let img = image::load_from_memory_with_format(ico_bytes, image::ImageFormat::Ico)
+        .expect("valid assets/icon.ico")
+        .into_rgba8();
+    let (w, h) = img.dimensions();
+    tray_icon::Icon::from_rgba(img.into_raw(), w, h).expect("create tray icon")
+}
+
+pub fn run_tray_loop(
+    config_path: PathBuf,
+    config: Arc<RwLock<AppConfig>>,
+    device_status: Arc<RwLock<DeviceStatus>>,
+    shutdown: Arc<AtomicBool>,
+) {
+    let menu = Menu::new();
+    let open_item = MenuItem::new("Open RisalDash Web UI", true, None);
+    let status_item = MenuItem::new("ESP32: Searching...", false, None);
+
+    let rate_sub = Submenu::new("Refresh Rate", true);
+    let rate_250 = CheckMenuItem::new("250 ms", true, false, None);
+    let rate_500 = CheckMenuItem::new("500 ms", true, false, None);
+    let rate_1000 = CheckMenuItem::new("1.0 second", true, false, None);
+    let rate_2000 = CheckMenuItem::new("2.0 seconds", true, false, None);
+    let _ = rate_sub.append_items(&[&rate_250, &rate_500, &rate_1000, &rate_2000]);
+
+    let initial_cfg = config.blocking_read().clone();
+    let startup_item = CheckMenuItem::new("Run at Startup", true, initial_cfg.run_on_startup, None);
+    let exit_item = MenuItem::new("Exit", true, None);
+
+    let sync_rate_checks = |poll_ms: u64| {
+        rate_250.set_checked(poll_ms == 250);
+        rate_500.set_checked(poll_ms == 500);
+        rate_1000.set_checked(poll_ms == 1000);
+        rate_2000.set_checked(poll_ms == 2000);
+    };
+    sync_rate_checks(initial_cfg.poll_ms);
+
+    let _ = menu.append_items(&[
+        &open_item,
+        &status_item,
+        &PredefinedMenuItem::separator(),
+        &rate_sub,
+        &startup_item,
+        &PredefinedMenuItem::separator(),
+        &exit_item,
+    ]);
+
+    let tray = TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_tooltip("ESP32 Hardware Monitor")
+        .with_icon(load_tray_icon())
+        .build()
+        .expect("build system tray icon");
+
+    let menu_rx = MenuEvent::receiver();
+    let tray_rx = TrayIconEvent::receiver();
+    let mut last_status_txt = String::new();
+    let mut tick_count: u32 = 0;
+
+    while !shutdown.load(Ordering::Relaxed) {
+        unsafe {
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+
+        while let Ok(ev) = tray_rx.try_recv() {
+            if let TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            }
+            | TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = ev
+            {
+                let port = config.blocking_read().port;
+                open_dashboard_in_browser(port);
+            }
+        }
+
+        while let Ok(ev) = menu_rx.try_recv() {
+            if ev.id == open_item.id() {
+                let port = config.blocking_read().port;
+                open_dashboard_in_browser(port);
+            } else if ev.id == exit_item.id() {
+                shutdown.store(true, Ordering::Relaxed);
+            } else if ev.id == startup_item.id() {
+                let target = !config.blocking_read().run_on_startup;
+                if set_run_on_startup(target).is_ok() {
+                    let mut cfg = config.blocking_write();
+                    cfg.run_on_startup = target;
+                    let _ = save_config(&config_path, &cfg);
+                    startup_item.set_checked(target);
+                }
+            } else {
+                let new_rate = if ev.id == rate_250.id() {
+                    Some(250)
+                } else if ev.id == rate_500.id() {
+                    Some(500)
+                } else if ev.id == rate_1000.id() {
+                    Some(1000)
+                } else if ev.id == rate_2000.id() {
+                    Some(2000)
+                } else {
+                    None
+                };
+                if let Some(ms) = new_rate {
+                    let mut cfg = config.blocking_write();
+                    cfg.poll_ms = ms;
+                    let _ = save_config(&config_path, &cfg);
+                    sync_rate_checks(ms);
+                }
+            }
+        }
+
+        tick_count = tick_count.wrapping_add(1);
+        if tick_count % 20 == 0 {
+            let st = device_status.blocking_read();
+            let next_txt = if st.connected {
+                format!("ESP32: Connected ({})", st.port.as_deref().unwrap_or("USB"))
+            } else {
+                "ESP32: Searching...".to_string()
+            };
+            if next_txt != last_status_txt {
+                status_item.set_text(&next_txt);
+                let _ = tray.set_tooltip(Some(&next_txt));
+                last_status_txt = next_txt;
+            }
+            let cur_cfg = config.blocking_read();
+            sync_rate_checks(cur_cfg.poll_ms);
+            startup_item.set_checked(cur_cfg.run_on_startup);
+        }
+
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    drop(tray);
+}

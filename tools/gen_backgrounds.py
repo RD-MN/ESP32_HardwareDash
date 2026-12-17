@@ -2,6 +2,7 @@
 """Convert wallpapers into 320x240 JPEGs and LVGL 9 RGB565 C arrays."""
 
 import argparse
+import shutil
 from pathlib import Path
 from PIL import Image
 
@@ -10,6 +11,7 @@ TARGET_H = 240
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ASSETS_BG_DIR = REPO_ROOT / "assets" / "backgrounds"
 FW_ASSETS_DIR = REPO_ROOT / "firmware" / "src" / "assets"
+WEB_BG_DIR = REPO_ROOT / "web" / "public" / "backgrounds"
 
 PRESETS = ("slate", "obsidian_gold")
 
@@ -106,6 +108,7 @@ def main() -> None:
 
     ASSETS_BG_DIR.mkdir(parents=True, exist_ok=True)
     FW_ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+    WEB_BG_DIR.mkdir(parents=True, exist_ok=True)
 
     sources = {
         "slate": args.import_slate or (ASSETS_BG_DIR / "slate.jpg"),
@@ -120,6 +123,7 @@ def main() -> None:
         resized = center_crop_resize(src)
         jpg_out = ASSETS_BG_DIR / f"{name}.jpg"
         resized.save(jpg_out, format="JPEG", quality=92, optimize=True)
+        shutil.copy2(jpg_out, WEB_BG_DIR / f"{name}.jpg")
         rgb565 = to_rgb565_bytes(resized)
         c_out = FW_ASSETS_DIR / f"bg_{name}.c"
         write_lvgl_c_array(name, rgb565, c_out)

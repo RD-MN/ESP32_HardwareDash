@@ -1,0 +1,163 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { api } from '../api';
+import type { AppConfig, HardwareNode, PinnedSensor } from '../types';
+
+interface Props {
+  config: AppConfig;
+  liveValues: Record<string, number>;
+  onSubscribeAll: (en: boolean) => void;
+  onSaveConfig: (cfg: AppConfig) => Promise<void>;
+}
+
+export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }: Props) {
+  const [tree, setTree] = useState<HardwareNode[]>([]);
+  const [search, setSearch] = useState('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const statsRef = useRef<Record<string, { min: number; max: number }>>({});
+
+  useEffect(() => {
+    onSubscribeAll(true);
+    let active = true;
+    const load = async () => {
+      try {
+        const nodes = await api.sensors();
+        if (active) setTree(nodes);
+      } catch {
+        // ignore transient errors
+      }
+    };
+    load();
+    const timer = window.setInterval(load, 1500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      onSubscribeAll(false);
+    };
+  }, [onSubscribeAll]);
+
+  // Update min/max tracker
+  for (const [k, v] of Object.entries(liveValues)) {
+    const cur = statsRef.current[k];
+    if (!cur) {
+      statsRef.current[k] = { min: v, max: v };
+    } else {
+      if (v < cur.min) cur.min = v;
+      if (v > cur.max) cur.max = v;
+    }
+  }
+
+  const pinnedSet = new Set(config.pinned_sensors.map((p) => p.key));
+  const q = search.trim().toLowerCase();
+
+  const togglePin = async (key: string, label: string, unit: string) => {
+    let next: PinnedSensor[];
+    if (pinnedSet.has(key)) {
+      next = config.pinned_sensors.filter((p) => p.key !== key);
+    } else {
+      if (config.pinned_sensors.length >= 24) {
+        alert('Screen 2 supports up to 24 pinned sensors.');
+        return;
+      }
+      next = [...config.pinned_sensors, { key, label, unit }];
+    }
+    await onSaveConfig({ ...config, pinned_sensors: next });
+  };
+
+  const copyKey = (key: string) => {
+    navigator.clipboard?.writeText(key);
+    setCopiedKey(key);
+    window.setTimeout(() => setCopiedKey(null), 1200);
+  };
+
+  return (
+    <div class="glass-card">
+      <div class="card-title">
+        <span>All Hardware Sensors (LibreHardwareMonitor)</span>
+        <div class="row">
+          <span class="pill">Pinned to Screen 2: {config.pinned_sensors.length}/24</span>
+          <input
+            type="search"
+            placeholder="Filter sensor or hardware..."
+            value={search}
+            onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
+            style={{ width: '240px' }}
+          />
+        </div>
+      </div>
+
+      {tree.length === 0 ? (
+        <div style={{ padding: '24px', color: 'var(--muted)', textAlign: 'center' }}>
+          Polling full LHM sensor tree... (Ensure host is running elevated for CPU temps/wattage)
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          {tree.map((node) => {
+            const sensors = node.sensors.filter(
+              (s) =>
+                !q ||
+                node.hw.toLowerCase().includes(q) ||
+                s.name.toLowerCase().includes(q) ||
+                s.key.toLowerCase().includes(q)
+            );
+            if (sensors.length === 0) return null;
+
+            return (
+              <details key={`${node.hw_type}:${node.hw}`} open class="glass-card" style={{ padding: '10px 14px' }}>
+                <summary style={{ cursor: 'pointer', fontWeight: 700, fontSize: '13.5px', padding: '4px 0' }}>
+                  {node.hw} <span style={{ color: 'var(--muted)', fontWeight: 500 }}>({node.hw_type})</span>
+                </summary>
+                <table class="sensor-table">
+                  <thead>
+                    <tr>
+                      <th>Sensor</th>
+                      <th>Type</th>
+                      <th>Value</th>
+                      <th>Min / Max</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sensors.map((s) => {
+                      const val = liveValues[s.key] ?? s.val;
+                      const st = statsRef.current[s.key] ?? { min: val, max: val };
+                      const isPinned = pinnedSet.has(s.key);
+                      return (
+                        <tr key={s.key}>
+                          <td>
+                            <div>{s.name}</div>
+                            <div class="mono" style={{ fontSize: '11px', color: 'var(--muted)' }}>{s.key}</div>
+                          </td>
+                          <td style={{ color: 'var(--muted)' }}>{s.type}</td>
+                          <td class="mono" style={{ fontWeight: 700 }}>
+                            {val} {s.unit}
+                          </td>
+                          <td class="mono" style={{ color: 'var(--muted)', fontSize: '12px' }}>
+                            {st.min} / {st.max}
+                          </td>
+                          <td>
+                            <div class="row" style={{ gap: '6px' }}>
+                              <button
+                                type="button"
+                                class={`btn ${isPinned ? 'primary' : ''}`}
+                                onClick={() => togglePin(s.key, s.name, s.unit)}
+                              >
+                                {isPinned ? 'Pinned' : 'Pin S2'}
+                              </button>
+                              <button type="button" class="btn" onClick={() => copyKey(s.key)}>
+                                {copiedKey === s.key ? 'Copied' : 'Copy Key'}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </details>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

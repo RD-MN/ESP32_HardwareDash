@@ -1,0 +1,245 @@
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { api, createWsClient, setSavedPin, UnauthorizedError } from './api';
+import { EditorTab } from './tabs/EditorTab';
+import { MirrorTab } from './tabs/MirrorTab';
+import { SensorsTab } from './tabs/SensorsTab';
+import { SettingsTab } from './tabs/SettingsTab';
+import type { AppConfig, DeviceStatus, Layout, PortInfo, Screen3Data, WsEvent } from './types';
+
+type Tab = 'mirror' | 'sensors' | 'editor' | 'settings';
+
+const EMPTY_S3: Screen3Data = { nic: 'NIC', down: 0, up: 0, down_pk: 0, up_pk: 0, unit: 'Mbps' };
+
+export function App() {
+  const [tab, setTab] = useState<Tab>('mirror');
+  const [wsOpen, setWsOpen] = useState(false);
+  const [needPin, setNeedPin] = useState(false);
+  const [pinInput, setPinInput] = useState('');
+
+  const [config, setConfig] = useState<AppConfig | null>(null);
+  const [device, setDevice] = useState<DeviceStatus>({
+    connected: false,
+    port: null,
+    fw: null,
+    board: null,
+    active_screen: 0,
+    sd_ok: false,
+    sd_mb: 0,
+    layout_ver: 1,
+  });
+  const [ports, setPorts] = useState<PortInfo[]>([]);
+  const [nics, setNics] = useState<string[]>([]);
+  const [liveValues, setLiveValues] = useState<Record<string, number>>({});
+  const [s1Data, setS1Data] = useState<Record<string, string | number>>({});
+  const [s2Rows, setS2Rows] = useState<[string, string][]>([]);
+  const [s3Data, setS3Data] = useState<Screen3Data>(EMPTY_S3);
+  const [downHist, setDownHist] = useState<number[]>([]);
+  const [upHist, setUpHist] = useState<number[]>([]);
+  const sparkHistRef = useRef<Record<string, number[]>>({});
+  const wsRef = useRef<ReturnType<typeof createWsClient> | null>(null);
+
+  const loadBootstrap = useCallback(async () => {
+    try {
+      const [cfg, st] = await Promise.all([api.getConfig(), api.status()]);
+      setConfig(cfg);
+      setDevice(st.device);
+      setPorts(st.ports);
+      setNics(st.nics);
+      setNeedPin(false);
+    } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        setNeedPin(true);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    loadBootstrap();
+    const timer = window.setInterval(async () => {
+      try {
+        const st = await api.status();
+        setDevice(st.device);
+        setPorts(st.ports);
+        setNics(st.nics);
+      } catch (err) {
+        if (err instanceof UnauthorizedError) setNeedPin(true);
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [loadBootstrap]);
+
+  useEffect(() => {
+    const client = createWsClient((raw) => {
+      const ev = raw as WsEvent;
+      if (ev.t === 'status') {
+        setDevice(ev);
+      } else if (ev.t === 'screen') {
+        setDevice((prev) => ({ ...prev, active_screen: ev.id }));
+      } else if (ev.t === 'telemetry') {
+        setLiveValues(ev.values);
+        setS1Data(ev.s1);
+        setS2Rows(ev.s2);
+        setS3Data(ev.s3);
+        setDevice((prev) => ({ ...prev, active_screen: ev.scr }));
+        setDownHist((prev) => [...prev.slice(-59), ev.s3.down]);
+        setUpHist((prev) => [...prev.slice(-59), ev.s3.up]);
+
+        for (const [k, v] of Object.entries(ev.s1)) {
+          if (typeof v === 'number') {
+            const arr = sparkHistRef.current[k] ?? [];
+            sparkHistRef.current[k] = [...arr.slice(-29), v];
+          }
+        }
+      }
+    }, setWsOpen);
+    wsRef.current = client;
+    return () => client.close();
+  }, []);
+
+  const handleSwitchScreen = async (id: number) => {
+    setDevice((prev) => ({ ...prev, active_screen: id }));
+    wsRef.current?.send({ t: 'scr', id });
+  };
+
+  const handleSubscribeAll = useCallback((en: boolean) => {
+    wsRef.current?.send({ t: 'sub_all', en });
+  }, []);
+
+  const handleLivePreview = (layout: Layout) => {
+    setConfig((prev) => (prev ? { ...prev, layout } : prev));
+    wsRef.current?.send({ t: 'layout_preview', layout });
+  };
+
+  const handleSaveLayout = async (layout: Layout) => {
+    const saved = await api.putLayout(layout);
+    setConfig((prev) => (prev ? { ...prev, layout: saved } : prev));
+  };
+
+  const handleResetLayout = async () => {
+    const def = await api.resetLayout();
+    setConfig((prev) => (prev ? { ...prev, layout: def } : prev));
+  };
+
+  const handleSaveConfig = async (next: AppConfig) => {
+    const saved = await api.putConfig(next);
+    setConfig(saved);
+  };
+
+  const submitPin = (e: Event) => {
+    e.preventDefault();
+    setSavedPin(pinInput.trim());
+    wsRef.current?.reconnect();
+    loadBootstrap();
+  };
+
+  return (
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-dot" />
+          <span>ESP32 Hardware Monitor</span>
+          <span style={{ color: 'var(--muted)', fontSize: '12px', fontWeight: 500 }}>RisalDash v2</span>
+        </div>
+
+        <nav class="nav-tabs">
+          {([
+            ['mirror', 'Display Mirror'],
+            ['sensors', 'All Sensors'],
+            ['editor', 'Screen 1 Editor'],
+            ['settings', 'Settings & SD Logs'],
+          ] as [Tab, string][]).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              class={`tab-btn ${tab === key ? 'active' : ''}`}
+              onClick={() => setTab(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+
+        <div class="row">
+          <span class="pill">
+            <span class={`dot ${device.connected ? 'ok' : 'off'}`} />
+            {device.connected ? `ESP32 ${device.port}` : 'ESP32 Offline'}
+          </span>
+          <span class="pill">
+            <span class={`dot ${wsOpen ? 'ok' : 'off'}`} />
+            {wsOpen ? 'Live' : 'Reconnecting'}
+          </span>
+        </div>
+      </header>
+
+      {!config ? (
+        <div class="glass-card" style={{ textAlign: 'center', padding: '32px', color: 'var(--muted)' }}>
+          Loading host configuration...
+        </div>
+      ) : (
+        <>
+          {tab === 'mirror' && (
+            <MirrorTab
+              device={device}
+              layout={config.layout}
+              s1Data={s1Data}
+              s2Rows={s2Rows}
+              s3Data={s3Data}
+              downHistory={downHist}
+              upHistory={upHist}
+              sparkHistories={sparkHistRef.current}
+              onSwitchScreen={handleSwitchScreen}
+            />
+          )}
+          {tab === 'sensors' && (
+            <SensorsTab
+              config={config}
+              liveValues={liveValues}
+              onSubscribeAll={handleSubscribeAll}
+              onSaveConfig={handleSaveConfig}
+            />
+          )}
+          {tab === 'editor' && (
+            <EditorTab
+              layout={config.layout}
+              s1Data={s1Data}
+              s3Data={s3Data}
+              sparkHistories={sparkHistRef.current}
+              knownSensorKeys={Object.keys(liveValues)}
+              onLivePreview={handleLivePreview}
+              onSaveLayout={handleSaveLayout}
+              onResetLayout={handleResetLayout}
+            />
+          )}
+          {tab === 'settings' && (
+            <SettingsTab
+              config={config}
+              ports={ports}
+              nics={nics}
+              onSaveConfig={handleSaveConfig}
+            />
+          )}
+        </>
+      )}
+
+      {needPin && (
+        <div class="modal-backdrop">
+          <form class="glass-card" onSubmit={submitPin} style={{ width: '320px' }}>
+            <div class="card-title">LAN PIN Required</div>
+            <div class="field">
+              <label>Enter PIN configured in Host Settings</label>
+              <input
+                type="password"
+                autofocus
+                value={pinInput}
+                onInput={(e) => setPinInput((e.target as HTMLInputElement).value)}
+              />
+            </div>
+            <button type="submit" class="btn primary" style={{ width: '100%' }}>
+              Unlock Dashboard
+            </button>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

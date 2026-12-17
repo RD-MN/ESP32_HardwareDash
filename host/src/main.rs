@@ -1,7 +1,10 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod config;
 mod protocol;
 mod sensor;
 mod serial;
+mod tray;
 mod web;
 
 use crate::config::{load_config, resolve_config_path, AppConfig};
@@ -14,7 +17,7 @@ use crate::serial::{spawn_serial_worker, DeviceStatus, SerialCommand};
 use crate::web::{build_router, AppState, WsEvent};
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, RwLock};
@@ -82,12 +85,12 @@ fn required_extra_hw(cfg: &AppConfig) -> Vec<String> {
     extra
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env().add_directive("info".parse().unwrap()))
         .init();
 
+    let headless = std::env::args().any(|a| a == "--headless");
     let cfg_path = resolve_config_path();
     let cfg_val = load_config(&cfg_path);
     let bind_ip = if cfg_val.lan_enabled {
@@ -99,12 +102,13 @@ async fn main() {
 
     let shared_cfg = Arc::new(RwLock::new(cfg_val));
     let shared_status = Arc::new(RwLock::new(DeviceStatus::default()));
+    let shutdown = Arc::new(AtomicBool::new(false));
     let (serial_tx, serial_rx) = mpsc::channel::<SerialCommand>(32);
     let (ws_tx, _) = broadcast::channel::<WsEvent>(64);
     let (scr_tx, mut scr_rx) = broadcast::channel::<u8>(16);
 
     let state = Arc::new(AppState {
-        config_path: cfg_path,
+        config_path: cfg_path.clone(),
         config: shared_cfg.clone(),
         snapshot: RwLock::new(SensorSnapshot::default()),
         latest_s1: RwLock::new(HashMap::new()),
@@ -124,110 +128,143 @@ async fn main() {
         all_sensors_subs: AtomicUsize::new(0),
     });
 
-    // Forward device-initiated screen switches to WebSocket mirror
-    {
-        let st = state.clone();
-        tokio::spawn(async move {
-            while let Ok(id) = scr_rx.recv().await {
-                let _ = st.ws_tx.send(WsEvent::Screen { id });
-            }
-        });
-    }
-
     let _serial_handle = spawn_serial_worker(shared_cfg.clone(), shared_status.clone(), serial_rx, scr_tx);
 
-    // Two-tier telemetry polling loop
-    {
-        let st = state.clone();
-        tokio::spawn(async move {
-            let mut provider = LhmSidecarProvider::new();
-            let mut net_tracker = NetworkTracker::default();
-            loop {
-                let cfg_snap = st.config.read().await.clone();
-                let active_scr = st.device_status.read().await.active_screen;
-                let ws_subs = st.all_sensors_subs.load(Ordering::Relaxed);
-                let need_full_tree = ws_subs > 0 || active_scr == 1;
-                let extra_hw = required_extra_hw(&cfg_snap);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("build tokio runtime");
 
-                match provider.poll(need_full_tree, &extra_hw).await {
-                    Ok(mut snap) => {
-                        if snap.derived.fps == 0 {
-                            if let Some(rtss_fps) = read_rtss_fps() {
-                                snap.derived.fps = rtss_fps;
-                                snap.values.insert("fps".into(), rtss_fps as f64);
+    let shutdown_rt = shutdown.clone();
+    let state_rt = state.clone();
+    let server_handle = std::thread::spawn(move || {
+        rt.block_on(async move {
+            // Forward device-initiated screen switches to WebSocket mirror
+            {
+                let st = state_rt.clone();
+                tokio::spawn(async move {
+                    while let Ok(id) = scr_rx.recv().await {
+                        let _ = st.ws_tx.send(WsEvent::Screen { id });
+                    }
+                });
+            }
+
+            // Two-tier telemetry polling loop
+            {
+                let st = state_rt.clone();
+                tokio::spawn(async move {
+                    let mut provider = LhmSidecarProvider::new();
+                    let mut net_tracker = NetworkTracker::default();
+                    loop {
+                        let cfg_snap = st.config.read().await.clone();
+                        let active_scr = st.device_status.read().await.active_screen;
+                        let ws_subs = st.all_sensors_subs.load(Ordering::Relaxed);
+                        let need_full_tree = ws_subs > 0 || active_scr == 1;
+                        let extra_hw = required_extra_hw(&cfg_snap);
+
+                        match provider.poll(need_full_tree, &extra_hw).await {
+                            Ok(mut snap) => {
+                                if snap.derived.fps == 0 {
+                                    if let Some(rtss_fps) = read_rtss_fps() {
+                                        snap.derived.fps = rtss_fps;
+                                        snap.values.insert("fps".into(), rtss_fps as f64);
+                                    }
+                                }
+
+                                let s1 = build_s1_payload(&cfg_snap, &snap);
+                                let s2 = build_s2_payload(&cfg_snap, &snap);
+                                let s3 = net_tracker.select(&snap.nics, &cfg_snap.nic_mode, &cfg_snap.net_unit);
+                                let nic_names = NetworkTracker::physical_nic_names(&snap.nics);
+                                let sd_row = vec![
+                                    serde_json::json!(snap.derived.cpu_percent),
+                                    serde_json::json!(snap.derived.cpu_temp),
+                                    serde_json::json!(snap.derived.cpu_watt),
+                                    serde_json::json!(snap.derived.gpu_percent),
+                                    serde_json::json!(snap.derived.gpu_temp),
+                                    serde_json::json!(snap.derived.gpu_watt),
+                                    serde_json::json!(snap.derived.fps),
+                                    serde_json::json!(snap.derived.ram_used),
+                                    serde_json::json!(snap.derived.vram_used),
+                                    serde_json::json!(s3.down),
+                                    serde_json::json!(s3.up),
+                                ];
+
+                                let tick = TickMsg {
+                                    t: "tick",
+                                    s1: s1.clone(),
+                                    s2: if active_scr == 1 { s2.clone() } else { Vec::new() },
+                                    s3: s3.clone(),
+                                    sd: sd_row,
+                                };
+                                if let Ok(line) = serde_json::to_string(&tick) {
+                                    let _ = st.serial_tx.try_send(SerialCommand::SendTick(line));
+                                }
+
+                                let _ = st.ws_tx.send(WsEvent::Telemetry {
+                                    values: snap.values.clone(),
+                                    s1: s1.clone(),
+                                    s2: s2.clone(),
+                                    s3: s3.clone(),
+                                    scr: active_scr,
+                                });
+
+                                *st.nics_available.write().await = nic_names;
+                                *st.latest_s1.write().await = s1;
+                                *st.latest_s2.write().await = s2;
+                                *st.latest_s3.write().await = s3;
+                                if !snap.tree.is_empty() {
+                                    st.snapshot.write().await.tree = snap.tree.clone();
+                                }
+                                st.snapshot.write().await.derived = snap.derived;
+                                st.snapshot.write().await.values = snap.values;
+                                st.snapshot.write().await.nics = snap.nics;
+                            }
+                            Err(e) => {
+                                warn!("sensor poll error: {e}");
                             }
                         }
 
-                        let s1 = build_s1_payload(&cfg_snap, &snap);
-                        let s2 = build_s2_payload(&cfg_snap, &snap);
-                        let s3 = net_tracker.select(&snap.nics, &cfg_snap.nic_mode, &cfg_snap.net_unit);
-                        let nic_names = NetworkTracker::physical_nic_names(&snap.nics);
-                        let sd_row = vec![
-                            serde_json::json!(snap.derived.cpu_percent),
-                            serde_json::json!(snap.derived.cpu_temp),
-                            serde_json::json!(snap.derived.cpu_watt),
-                            serde_json::json!(snap.derived.gpu_percent),
-                            serde_json::json!(snap.derived.gpu_temp),
-                            serde_json::json!(snap.derived.gpu_watt),
-                            serde_json::json!(snap.derived.fps),
-                            serde_json::json!(snap.derived.ram_used),
-                            serde_json::json!(snap.derived.vram_used),
-                            serde_json::json!(s3.down),
-                            serde_json::json!(s3.up),
-                        ];
-
-                        let tick = TickMsg {
-                            t: "tick",
-                            s1: s1.clone(),
-                            s2: if active_scr == 1 { s2.clone() } else { Vec::new() },
-                            s3: s3.clone(),
-                            sd: sd_row,
-                        };
-                        if let Ok(line) = serde_json::to_string(&tick) {
-                            let _ = st.serial_tx.try_send(SerialCommand::SendTick(line));
-                        }
-
-                        let _ = st.ws_tx.send(WsEvent::Telemetry {
-                            values: snap.values.clone(),
-                            s1: s1.clone(),
-                            s2: s2.clone(),
-                            s3: s3.clone(),
-                            scr: active_scr,
-                        });
-
-                        *st.nics_available.write().await = nic_names;
-                        *st.latest_s1.write().await = s1;
-                        *st.latest_s2.write().await = s2;
-                        *st.latest_s3.write().await = s3;
-                        if !snap.tree.is_empty() {
-                            st.snapshot.write().await.tree = snap.tree.clone();
-                        }
-                        st.snapshot.write().await.derived = snap.derived;
-                        st.snapshot.write().await.values = snap.values;
-                        st.snapshot.write().await.nics = snap.nics;
+                        tokio::time::sleep(Duration::from_millis(cfg_snap.poll_ms.max(250))).await;
                     }
-                    Err(e) => {
-                        warn!("sensor poll error: {e}");
-                    }
-                }
-
-                tokio::time::sleep(Duration::from_millis(cfg_snap.poll_ms.max(250))).await;
+                });
             }
+
+            let addr = SocketAddr::from((bind_ip, port));
+            let app = build_router(state_rt).into_make_service_with_connect_info::<SocketAddr>();
+            info!("listening on http://{addr}");
+            let listener = tokio::net::TcpListener::bind(addr)
+                .await
+                .expect("bind web listener");
+
+            let sd_flag = shutdown_rt.clone();
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let ctrl_c = tokio::signal::ctrl_c();
+                    tokio::pin!(ctrl_c);
+                    loop {
+                        tokio::select! {
+                            _ = &mut ctrl_c => {
+                                sd_flag.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                            _ = tokio::time::sleep(Duration::from_millis(150)) => {
+                                if sd_flag.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    info!("shutting down");
+                })
+                .await
+                .expect("axum serve failed");
         });
+    });
+
+    if headless {
+        let _ = server_handle.join();
+    } else {
+        tray::run_tray_loop(cfg_path, shared_cfg, shared_status, shutdown);
+        let _ = server_handle.join();
     }
-
-    let addr = SocketAddr::from((bind_ip, port));
-    let app = build_router(state).into_make_service_with_connect_info::<SocketAddr>();
-    info!("listening on http://{addr}");
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .expect("bind web listener");
-
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-            info!("shutting down");
-        })
-        .await
-        .expect("axum serve failed");
 }

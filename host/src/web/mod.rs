@@ -6,11 +6,12 @@ use crate::sensor::{HardwareNode, SensorSnapshot};
 use crate::serial::{list_available_ports, DeviceStatus, PortInfo, SerialCommand};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path, Request, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderValue, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -49,8 +50,12 @@ pub struct AppState {
     pub all_sensors_subs: AtomicUsize,
 }
 
+#[derive(RustEmbed)]
+#[folder = "../web/dist"]
+struct WebAssets;
+
 pub fn build_router(state: Arc<AppState>) -> Router {
-    Router::new()
+    let protected = Router::new()
         .route("/api/status", get(get_status))
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/layout", get(get_layout).put(put_layout))
@@ -61,7 +66,27 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/sd/logs/{name}", get(get_sd_log_file))
         .route("/ws", get(ws_handler))
         .layer(middleware::from_fn_with_state(state.clone(), pin_auth_middleware))
-        .with_state(state)
+        .with_state(state);
+
+    protected.fallback(serve_static)
+}
+
+async fn serve_static(uri: Uri) -> Response {
+    let raw_path = uri.path().trim_start_matches('/');
+    let path = if raw_path.is_empty() { "index.html" } else { raw_path };
+    let file = WebAssets::get(path).or_else(|| WebAssets::get("index.html"));
+    match file {
+        Some(content) => {
+            let mime = mime_guess::from_path(if WebAssets::get(path).is_some() { path } else { "index.html" })
+                .first_or_octet_stream();
+            (
+                [(header::CONTENT_TYPE, mime.as_ref().to_string())],
+                content.data,
+            )
+                .into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 pub async fn pin_auth_middleware(
@@ -137,10 +162,18 @@ async fn put_config(
     if let Err(e) = validate_layout(&new_cfg.layout) {
         return Err((StatusCode::BAD_REQUEST, e));
     }
-    let reconnect_serial = {
+    let (reconnect_serial, startup_changed) = {
         let cur = state.config.read().await;
-        cur.com_port != new_cfg.com_port || cur.baud_rate != new_cfg.baud_rate
+        (
+            cur.com_port != new_cfg.com_port || cur.baud_rate != new_cfg.baud_rate,
+            cur.run_on_startup != new_cfg.run_on_startup,
+        )
     };
+    if startup_changed {
+        if let Err(e) = crate::tray::set_run_on_startup(new_cfg.run_on_startup) {
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("autostart failed: {e}")));
+        }
+    }
     if new_cfg.pinned_sensors.len() > crate::protocol::MAX_S2_ROWS {
         new_cfg.pinned_sensors.truncate(crate::protocol::MAX_S2_ROWS);
     }
@@ -439,7 +472,14 @@ mod tests {
         req_ok_pin
             .extensions_mut()
             .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 50000))));
-        let res2 = app.oneshot(req_ok_pin).await.unwrap();
+        let res2 = app.clone().oneshot(req_ok_pin).await.unwrap();
         assert_eq!(res2.status(), StatusCode::OK);
+
+        let mut req_index = Request::builder().uri("/").body(Body::empty()).unwrap();
+        req_index
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 50000))));
+        let res3 = app.oneshot(req_index).await.unwrap();
+        assert_eq!(res3.status(), StatusCode::OK);
     }
 }
