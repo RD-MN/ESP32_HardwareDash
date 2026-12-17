@@ -25,17 +25,19 @@ void DisplayDriver::flush_cb(lv_display_t* disp, const lv_area_t* area, uint8_t*
 }
 
 bool DisplayDriver::init() {
+    g_tft.begin();
+    g_tft.setRotation(TFT_ROTATION);
+    g_tft.fillScreen(TFT_BLACK);
+
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
     ledcAttach(BL_PIN, BL_PWM_FREQ, BL_PWM_RES);
 #else
     ledcSetup(BL_PWM_CH, BL_PWM_FREQ, BL_PWM_RES);
     ledcAttachPin(BL_PIN, BL_PWM_CH);
 #endif
+    current_pct_ = 255;
+    sleeping_ = false;
     set_backlight_pct(DEFAULT_BRI_PCT);
-
-    g_tft.begin();
-    g_tft.setRotation(TFT_ROTATION);
-    g_tft.fillScreen(TFT_BLACK);
 
     lv_init();
     lv_tick_set_cb(tick_cb);
@@ -51,6 +53,7 @@ bool DisplayDriver::init() {
 
 void DisplayDriver::set_backlight_pct(uint8_t pct) {
     if (pct > 100) pct = 100;
+    if (sleeping_ && pct > 0) return;
     if (pct == current_pct_) return;
     current_pct_ = pct;
     uint32_t duty = (static_cast<uint32_t>(pct) * 255UL) / 100UL;
@@ -59,4 +62,25 @@ void DisplayDriver::set_backlight_pct(uint8_t pct) {
 #else
     ledcWrite(BL_PWM_CH, duty);
 #endif
+}
+
+void DisplayDriver::set_sleep(bool sleep) {
+    if (sleep == sleeping_) return;
+    if (sleep) {
+        set_backlight_pct(0);
+        g_tft.startWrite();
+        g_tft.writecommand(0x28); // DISPOFF
+        g_tft.writecommand(0x10); // SLPIN
+        g_tft.endWrite();
+        sleeping_ = true;
+    } else {
+        g_tft.startWrite();
+        g_tft.writecommand(0x11); // SLPOUT
+        g_tft.endWrite();
+        delay(120);
+        g_tft.startWrite();
+        g_tft.writecommand(0x29); // DISPON
+        g_tft.endWrite();
+        sleeping_ = false;
+    }
 }

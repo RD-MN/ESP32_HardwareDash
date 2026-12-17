@@ -60,18 +60,29 @@ void loop() {
     g_proto.poll(now);
 
     uint8_t target_pct = g_bl_fsm.tick(now);
-    g_display.set_backlight_pct(target_pct);
-    g_touch.set_locked_off(g_bl_fsm.is_off());
+    bool is_off = g_bl_fsm.is_off();
+    bool was_sleeping = g_display.is_sleeping();
 
-    if (now - g_last_clock_ms >= 1000UL) {
-        g_last_clock_ms = now;
-        uint8_t hh = 0, mm = 0;
-        g_proto.local_hm(now, hh, mm);
-        g_ui.update_clock(hh, mm);
+    g_display.set_sleep(is_off);
+    g_touch.set_locked_off(is_off);
+
+    if (!is_off) {
+        if (was_sleeping || (now - g_last_clock_ms >= 1000UL)) {
+            g_last_clock_ms = now;
+            uint8_t hh = 0, mm = 0;
+            g_proto.local_hm(now, hh, mm);
+            g_ui.update_clock(hh, mm);
+        }
+        if (was_sleeping) {
+            lv_timer_handler();
+        }
+        g_display.set_backlight_pct(target_pct);
     }
 
     g_sd.tick_flush(now);
 
-    lv_timer_handler();
+    if (!is_off && !was_sleeping) {
+        lv_timer_handler();
+    }
     delay(5);
 }
