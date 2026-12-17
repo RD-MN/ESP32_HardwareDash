@@ -1,6 +1,6 @@
 # Third-Party Licenses & Attributions
 
-ESP32 Hardware Monitor is licensed under the [MIT License](LICENSE). The components and libraries below retain their respective licenses.
+**ESP32_HardwareDash** (ESP32 Hardware Monitor) is licensed under the [MIT License](LICENSE). The components and libraries below retain their respective licenses.
 
 ## Hardware Monitoring & Bridge (`lhm-bridge/`)
 

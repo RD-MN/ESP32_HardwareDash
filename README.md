@@ -1,4 +1,4 @@
-# ESP32 Hardware Monitor
+# ESP32_HardwareDash
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust Host](https://img.shields.io/badge/Host-Rust_2021-orange.svg)](host/Cargo.toml)
@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README_es.md)
 
-Standalone PC hardware monitor for the **ESP32-2432S028R** ("Cheap Yellow Display", 2.8" 320×240 ILI9341 TFT), built in Rust, `.NET 10` (`LibreHardwareMonitorLib`), C++ (PlatformIO + LVGL 9), and Preact.
+**ESP32 Hardware Monitor** — standalone PC hardware monitor for the **ESP32-2432S028R** ("Cheap Yellow Display", 2.8" 320×240 ILI9341 TFT), built in Rust, `.NET 10` (`LibreHardwareMonitorLib`), C++ (PlatformIO + LVGL 9), and Preact.
 
 ---
 
@@ -81,7 +81,7 @@ Defined in [`firmware/platformio.ini`](firmware/platformio.ini) and [`firmware/s
 
 **Option A — Prebuilt Firmware (`ESP32_Firmware_v2.zip`)**
 
-Extract `ESP32_Firmware_v2.zip` from GitHub Releases and flash with `esptool.py` (replace `COM9` with your board's port):
+Extract `ESP32_Firmware_v2.zip` from [GitHub Releases](https://github.com/RD-MN/ESP32_HardwareDash/releases) and flash with `esptool.py` (replace `COM9` with your board's port):
 
 ```powershell
 python -m esptool --chip esp32 --port COM9 --baud 921600 --before default_reset --after hard_reset write_flash -z --flash_mode dio --flash_freq 40m --flash_size 4MB `
@@ -106,8 +106,10 @@ On startup, the Rust host scans serial ports (prioritizing `CH340`, `CP210x`, `F
 - **Option B — Portable (`ESP32_Hardware_Monitor_v2_Portable_win-x64.zip`):**
   Extract anywhere and run `esp32-hwm-host.exe` as Administrator. Create an empty/valid `config.json` next to `esp32-hwm-host.exe` to store configuration in portable mode; otherwise configuration is saved in `%APPDATA%\ESP32HardwareMonitor\config.json`.
 - **Option C — Build from Source:**
-  Run [`tools/build_release.ps1`](tools/build_release.ps1) (requires Node.js/npm, `.NET 10 SDK`, Rust + MSVC toolchain, PlatformIO, and Inno Setup 6 `ISCC.exe`):
+  Clone [`RD-MN/ESP32_HardwareDash`](https://github.com/RD-MN/ESP32_HardwareDash) and run [`tools/build_release.ps1`](tools/build_release.ps1) (requires Node.js/npm, `.NET 10 SDK`, Rust + MSVC toolchain, PlatformIO, and Inno Setup 6 `ISCC.exe`):
   ```powershell
+  git clone https://github.com/RD-MN/ESP32_HardwareDash.git
+  cd ESP32_HardwareDash
   .\tools\build_release.ps1
   ```
   Outputs are written to `dist/installer/ESP32_Hardware_Monitor_v2_Setup.exe`, `dist/ESP32_Hardware_Monitor_v2_Portable_win-x64.zip`, and `dist/ESP32_Firmware_v2.zip`.

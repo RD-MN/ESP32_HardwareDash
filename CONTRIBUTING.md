@@ -1,4 +1,4 @@
-# Contributing to ESP32 Hardware Monitor
+# Contributing to ESP32_HardwareDash
 
 Contributions, bug reports, and hardware verification notes are welcome.
 
