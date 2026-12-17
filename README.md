@@ -14,17 +14,23 @@ Standalone PC hardware monitor for the **ESP32-2432S028R** ("Cheap Yellow Displa
 
 ## Visual Showcase
 
-![ESP32-2432S028R running v2.0 live telemetry](assets/screenshots/esp32-live.jpeg)
-
 ### ESP32 Web UI
 
-| Screen 1 Live Visual Editor | Display Mirror — Screen 2 (Sensors) | Display Mirror — Screen 3 (Network) |
-| :---: | :---: | :---: |
-| ![Screen 1 Editor](assets/screenshots/webui-screen1-editor.png) | ![Display Mirror Screen 2](assets/screenshots/webui-mirror-screen2.png) | ![Display Mirror Screen 3](assets/screenshots/webui-mirror-screen3.png) |
+![Screen 1 Live Visual Editor](assets/screenshots/webui-screen1-editor.png)
 
-| All Sensors Explorer | SD Card Log Viewer | Settings & SD Ring Logs |
+| Display Mirror — Screen 2 (Sensors) | Display Mirror — Screen 3 (Network) | All Sensors Explorer |
 | :---: | :---: | :---: |
-| ![All Sensors](assets/screenshots/webui-all-sensors.png) | ![Log Viewer](assets/screenshots/webui-log-viewer.png) | ![Settings and SD Logs](assets/screenshots/webui-settings-sd.png) |
+| ![Display Mirror Screen 2](assets/screenshots/webui-mirror-screen2.png) | ![Display Mirror Screen 3](assets/screenshots/webui-mirror-screen3.png) | ![All Sensors](assets/screenshots/webui-all-sensors.png) |
+
+| SD Card Log Viewer | Settings & SD Ring Logs |
+| :---: | :---: |
+| ![Log Viewer](assets/screenshots/webui-log-viewer.png) | ![Settings and SD Logs](assets/screenshots/webui-settings-sd.png) |
+
+### Hardware Live View (ESP32-2432S028R)
+
+| Screen 1 — Main Dashboard | Screen 2 — Key Sensors List | Screen 3 — Network Monitor |
+| :---: | :---: | :---: |
+| ![ESP32 Screen 1](assets/screenshots/esp32-live-screen1.jpeg) | ![ESP32 Screen 2](assets/screenshots/esp32-live-screen2.jpeg) | ![ESP32 Screen 3](assets/screenshots/esp32-live-screen3.jpeg) |
 
 ---
 

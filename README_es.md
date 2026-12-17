@@ -14,17 +14,23 @@ Monitor de hardware independiente para PC pensado para la placa **ESP32-2432S028
 
 ## Galería Visual
 
-![ESP32-2432S028R ejecutando telemetría en vivo v2.0](assets/screenshots/esp32-live.jpeg)
-
 ### ESP32 Web UI
 
-| Editor Visual en Vivo (Pantalla 1) | Display Mirror — Pantalla 2 (Sensores) | Display Mirror — Pantalla 3 (Red) |
-| :---: | :---: | :---: |
-| ![Editor Pantalla 1](assets/screenshots/webui-screen1-editor.png) | ![Espejo Pantalla 2](assets/screenshots/webui-mirror-screen2.png) | ![Espejo Pantalla 3](assets/screenshots/webui-mirror-screen3.png) |
+![Editor Visual en Vivo (Pantalla 1)](assets/screenshots/webui-screen1-editor.png)
 
-| Explorador de Sensores | Visor de Logs microSD | Ajustes y Logs SD |
+| Display Mirror — Pantalla 2 (Sensores) | Display Mirror — Pantalla 3 (Red) | Explorador de Sensores |
 | :---: | :---: | :---: |
-| ![Todos los Sensores](assets/screenshots/webui-all-sensors.png) | ![Visor de Logs](assets/screenshots/webui-log-viewer.png) | ![Ajustes y SD](assets/screenshots/webui-settings-sd.png) |
+| ![Espejo Pantalla 2](assets/screenshots/webui-mirror-screen2.png) | ![Espejo Pantalla 3](assets/screenshots/webui-mirror-screen3.png) | ![Todos los Sensores](assets/screenshots/webui-all-sensors.png) |
+
+| Visor de Logs microSD | Ajustes y Logs SD |
+| :---: | :---: |
+| ![Visor de Logs](assets/screenshots/webui-log-viewer.png) | ![Ajustes y SD](assets/screenshots/webui-settings-sd.png) |
+
+### Vista en Vivo del Hardware (ESP32-2432S028R)
+
+| Pantalla 1 — Dashboard Principal | Pantalla 2 — Lista de Sensores | Pantalla 3 — Monitor de Red |
+| :---: | :---: | :---: |
+| ![ESP32 Pantalla 1](assets/screenshots/esp32-live-screen1.jpeg) | ![ESP32 Pantalla 2](assets/screenshots/esp32-live-screen2.jpeg) | ![ESP32 Pantalla 3](assets/screenshots/esp32-live-screen3.jpeg) |
 
 ---
 
