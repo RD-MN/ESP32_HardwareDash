@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -15,6 +16,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const TASK_NAME: &str = "ESP32HWM_V2_AutoStart";
+const OPEN_DEBOUNCE: Duration = Duration::from_millis(500);
+
+fn should_open_browser(last_open: &mut Option<Instant>, now: Instant) -> bool {
+    if last_open.is_some_and(|prev| now.duration_since(prev) < OPEN_DEBOUNCE) {
+        return false;
+    }
+    *last_open = Some(now);
+    true
+}
 
 pub fn set_run_on_startup(enable: bool) -> Result<(), String> {
     if enable {
@@ -165,6 +175,7 @@ pub fn run_tray_loop(
 
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
         .with_tooltip("ESP32 Hardware Monitor")
         .with_icon(load_tray_icon())
         .build()
@@ -173,6 +184,7 @@ pub fn run_tray_loop(
     let menu_rx = MenuEvent::receiver();
     let tray_rx = TrayIconEvent::receiver();
     let mut last_status_txt = String::new();
+    let mut last_open: Option<Instant> = None;
     let mut tick_count: u32 = 0;
 
     while !shutdown.load(Ordering::Relaxed) {
@@ -185,25 +197,25 @@ pub fn run_tray_loop(
         }
 
         while let Ok(ev) = tray_rx.try_recv() {
-            if let TrayIconEvent::DoubleClick {
-                button: MouseButton::Left,
-                ..
-            }
-            | TrayIconEvent::Click {
+            if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
             } = ev
             {
-                let port = config.blocking_read().port;
-                open_dashboard_in_browser(port);
+                if should_open_browser(&mut last_open, Instant::now()) {
+                    let port = config.blocking_read().port;
+                    open_dashboard_in_browser(port);
+                }
             }
         }
 
         while let Ok(ev) = menu_rx.try_recv() {
             if ev.id == open_item.id() {
-                let port = config.blocking_read().port;
-                open_dashboard_in_browser(port);
+                if should_open_browser(&mut last_open, Instant::now()) {
+                    let port = config.blocking_read().port;
+                    open_dashboard_in_browser(port);
+                }
             } else if ev.id == exit_item.id() {
                 shutdown.store(true, Ordering::Relaxed);
             } else if ev.id == startup_item.id() {
@@ -278,5 +290,14 @@ mod tests {
     #[test]
     fn load_tray_icon_succeeds() {
         let _icon = load_tray_icon();
+    }
+
+    #[test]
+    fn open_browser_debounce_blocks_rapid_duplicate_clicks() {
+        let mut last_open = None;
+        let t0 = Instant::now();
+        assert!(should_open_browser(&mut last_open, t0));
+        assert!(!should_open_browser(&mut last_open, t0 + Duration::from_millis(100)));
+        assert!(should_open_browser(&mut last_open, t0 + Duration::from_millis(500)));
     }
 }
