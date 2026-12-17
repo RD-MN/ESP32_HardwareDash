@@ -29,3 +29,7 @@ Thumbs.db
 Desktop.ini
 .DS_Store
 *.log
+
+# .NET (lhm-bridge)
+lhm-bridge/bin/
+lhm-bridge/obj/

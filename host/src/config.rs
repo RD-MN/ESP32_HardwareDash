@@ -1,0 +1,204 @@
+use crate::protocol::{default_v1_layout, Layout};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlotMapping {
+    pub source: String,
+    pub format: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PinnedSensor {
+    pub key: String,
+    pub label: String,
+    #[serde(default)]
+    pub unit: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub poll_ms: u64,
+    pub baud_rate: u32,
+    pub com_port: Option<String>,
+    pub nic_mode: String,
+    pub net_unit: String,
+    pub dim_sec: u16,
+    pub off_sec: u16,
+    pub bri: u8,
+    pub dim_bri: u8,
+    pub sd_sec: u16,
+    pub lan_enabled: bool,
+    pub lan_pin: Option<String>,
+    pub port: u16,
+    pub run_on_startup: bool,
+    pub pinned_sensors: Vec<PinnedSensor>,
+    pub slot_mappings: HashMap<String, SlotMapping>,
+    pub layout: Layout,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        let mut slot_mappings = HashMap::new();
+        slot_mappings.insert(
+            "slot1".into(),
+            SlotMapping {
+                source: "cpu_rpm".into(),
+                format: "{} RPM".into(),
+            },
+        );
+        slot_mappings.insert(
+            "slot2".into(),
+            SlotMapping {
+                source: "gpu_rpm".into(),
+                format: "{} RPM".into(),
+            },
+        );
+        slot_mappings.insert(
+            "slot3".into(),
+            SlotMapping {
+                source: "ram_used".into(),
+                format: "Ram: {} mb".into(),
+            },
+        );
+        slot_mappings.insert(
+            "slot4".into(),
+            SlotMapping {
+                source: "gpu_clock".into(),
+                format: "Clock: {} MHz".into(),
+            },
+        );
+        slot_mappings.insert(
+            "slot5".into(),
+            SlotMapping {
+                source: "vram_used".into(),
+                format: "VRam: {} mb".into(),
+            },
+        );
+        slot_mappings.insert(
+            "slot6".into(),
+            SlotMapping {
+                source: "case_rpm".into(),
+                format: "Case: {} RPM".into(),
+            },
+        );
+
+        let pinned_sensors = vec![
+            PinnedSensor { key: "cpu_percent".into(), label: "CPU Load".into(), unit: "%".into() },
+            PinnedSensor { key: "cpu_temp".into(), label: "CPU Temp".into(), unit: "°C".into() },
+            PinnedSensor { key: "cpu_watt".into(), label: "CPU Power".into(), unit: "W".into() },
+            PinnedSensor { key: "gpu_percent".into(), label: "GPU Load".into(), unit: "%".into() },
+            PinnedSensor { key: "gpu_temp".into(), label: "GPU Temp".into(), unit: "°C".into() },
+            PinnedSensor { key: "gpu_watt".into(), label: "GPU Power".into(), unit: "W".into() },
+            PinnedSensor { key: "gpu_clock".into(), label: "GPU Clock".into(), unit: "MHz".into() },
+            PinnedSensor { key: "fps".into(), label: "FPS".into(), unit: "FPS".into() },
+            PinnedSensor { key: "ram_used".into(), label: "RAM Used".into(), unit: "MB".into() },
+            PinnedSensor { key: "vram_used".into(), label: "VRAM Used".into(), unit: "MB".into() },
+            PinnedSensor { key: "cpu_rpm".into(), label: "CPU Fan".into(), unit: "RPM".into() },
+            PinnedSensor { key: "case_rpm".into(), label: "Case Fan".into(), unit: "RPM".into() },
+        ];
+
+        Self {
+            poll_ms: 1000,
+            baud_rate: 460_800,
+            com_port: None,
+            nic_mode: "auto".into(),
+            net_unit: "Mbps".into(),
+            dim_sec: 30,
+            off_sec: 60,
+            bri: 100,
+            dim_bri: 15,
+            sd_sec: 5,
+            lan_enabled: false,
+            lan_pin: None,
+            port: 8787,
+            run_on_startup: false,
+            pinned_sensors,
+            slot_mappings,
+            layout: default_v1_layout(),
+        }
+    }
+}
+
+pub fn resolve_config_path_with(exe_dir: &Path, appdata_dir: Option<&Path>) -> PathBuf {
+    let portable = exe_dir.join("config.json");
+    if portable.exists() {
+        return portable;
+    }
+    if let Some(app) = appdata_dir {
+        return app.join("ESP32HardwareMonitor").join("config.json");
+    }
+    portable
+}
+
+pub fn resolve_config_path() -> PathBuf {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let appdata = dirs::config_dir();
+    resolve_config_path_with(&exe_dir, appdata.as_deref())
+}
+
+pub fn load_config(path: &Path) -> AppConfig {
+    if let Ok(raw) = std::fs::read_to_string(path) {
+        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&raw) {
+            return cfg;
+        }
+    }
+    AppConfig::default()
+}
+
+pub fn save_config(path: &Path, cfg: &AppConfig) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let data = serde_json::to_string_pretty(cfg)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    std::fs::write(&tmp, data)?;
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::rename(tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn portable_config_takes_precedence_over_appdata() {
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("esp32_hwm_cfg_{uniq}"));
+        let exe_dir = dir.join("exe");
+        let app_dir = dir.join("appdata");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::create_dir_all(&app_dir).unwrap();
+
+        // Without portable file, resolves to appdata
+        let p1 = resolve_config_path_with(&exe_dir, Some(&app_dir));
+        assert_eq!(p1, app_dir.join("ESP32HardwareMonitor").join("config.json"));
+
+        // With portable file next to exe, resolves to portable
+        let portable = exe_dir.join("config.json");
+        std::fs::write(&portable, "{}").unwrap();
+        let p2 = resolve_config_path_with(&exe_dir, Some(&app_dir));
+        assert_eq!(p2, portable);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn default_config_roundtrips() {
+        let cfg = AppConfig::default();
+        let raw = serde_json::to_string(&cfg).unwrap();
+        let parsed: AppConfig = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.baud_rate, 460_800);
+        assert_eq!(parsed.pinned_sensors.len(), 12);
+        assert_eq!(parsed.layout.bg, "slate");
+    }
+}

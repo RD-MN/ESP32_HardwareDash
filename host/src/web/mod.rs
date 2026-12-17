@@ -1,0 +1,445 @@
+use crate::config::{save_config, AppConfig};
+use crate::protocol::{
+    default_v1_layout, validate_layout, CfgSetMsg, Layout, Screen3Data,
+};
+use crate::sensor::{HardwareNode, SensorSnapshot};
+use crate::serial::{list_available_ports, DeviceStatus, PortInfo, SerialCommand};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use tokio::sync::{broadcast, mpsc, oneshot, RwLock};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum WsEvent {
+    Telemetry {
+        values: HashMap<String, f64>,
+        s1: HashMap<String, serde_json::Value>,
+        s2: Vec<[String; 2]>,
+        s3: Screen3Data,
+        scr: u8,
+    },
+    Status(DeviceStatus),
+    Screen {
+        id: u8,
+    },
+}
+
+pub struct AppState {
+    pub config_path: PathBuf,
+    pub config: Arc<RwLock<AppConfig>>,
+    pub snapshot: RwLock<SensorSnapshot>,
+    pub latest_s1: RwLock<HashMap<String, serde_json::Value>>,
+    pub latest_s2: RwLock<Vec<[String; 2]>>,
+    pub latest_s3: RwLock<Screen3Data>,
+    pub nics_available: RwLock<Vec<String>>,
+    pub device_status: Arc<RwLock<DeviceStatus>>,
+    pub serial_tx: mpsc::Sender<SerialCommand>,
+    pub ws_tx: broadcast::Sender<WsEvent>,
+    pub all_sensors_subs: AtomicUsize,
+}
+
+pub fn build_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/api/status", get(get_status))
+        .route("/api/config", get(get_config).put(put_config))
+        .route("/api/layout", get(get_layout).put(put_layout))
+        .route("/api/layout/reset", post(post_layout_reset))
+        .route("/api/screen", post(post_screen))
+        .route("/api/sensors", get(get_sensors))
+        .route("/api/sd/logs", get(get_sd_logs))
+        .route("/api/sd/logs/{name}", get(get_sd_log_file))
+        .route("/ws", get(ws_handler))
+        .layer(middleware::from_fn_with_state(state.clone(), pin_auth_middleware))
+        .with_state(state)
+}
+
+pub async fn pin_auth_middleware(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let (lan_enabled, lan_pin) = {
+        let c = state.config.read().await;
+        (c.lan_enabled, c.lan_pin.clone())
+    };
+
+    if lan_enabled {
+        if let Some(expected_pin) = lan_pin.filter(|p| !p.is_empty()) {
+            let is_loopback = req
+                .extensions()
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|ci| ci.0.ip().is_loopback())
+                .unwrap_or(true);
+
+            if !is_loopback {
+                let header_pin = req
+                    .headers()
+                    .get("x-pin")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                let query_pin = req
+                    .uri()
+                    .query()
+                    .and_then(|q| {
+                        q.split('&')
+                            .filter_map(|kv| kv.split_once('='))
+                            .find(|(k, _)| *k == "pin")
+                            .map(|(_, v)| v)
+                    })
+                    .unwrap_or("");
+
+                if header_pin != expected_pin && query_pin != expected_pin {
+                    return (StatusCode::UNAUTHORIZED, "Invalid or missing LAN PIN").into_response();
+                }
+            }
+        }
+    }
+
+    next.run(req).await
+}
+
+#[derive(Serialize)]
+struct StatusResponse {
+    device: DeviceStatus,
+    ports: Vec<PortInfo>,
+    nics: Vec<String>,
+}
+
+async fn get_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> {
+    let device = state.device_status.read().await.clone();
+    let nics = state.nics_available.read().await.clone();
+    Json(StatusResponse {
+        device,
+        ports: list_available_ports(),
+        nics,
+    })
+}
+
+async fn get_config(State(state): State<Arc<AppState>>) -> Json<AppConfig> {
+    Json(state.config.read().await.clone())
+}
+
+async fn put_config(
+    State(state): State<Arc<AppState>>,
+    Json(mut new_cfg): Json<AppConfig>,
+) -> Result<Json<AppConfig>, (StatusCode, String)> {
+    if let Err(e) = validate_layout(&new_cfg.layout) {
+        return Err((StatusCode::BAD_REQUEST, e));
+    }
+    let reconnect_serial = {
+        let cur = state.config.read().await;
+        cur.com_port != new_cfg.com_port || cur.baud_rate != new_cfg.baud_rate
+    };
+    if new_cfg.pinned_sensors.len() > crate::protocol::MAX_S2_ROWS {
+        new_cfg.pinned_sensors.truncate(crate::protocol::MAX_S2_ROWS);
+    }
+
+    save_config(&state.config_path, &new_cfg)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let fw_cfg = CfgSetMsg {
+        t: "cfg_set",
+        seq: 0,
+        dim_sec: new_cfg.dim_sec,
+        off_sec: new_cfg.off_sec,
+        bri: new_cfg.bri,
+        dim_bri: new_cfg.dim_bri,
+        sd_sec: new_cfg.sd_sec,
+    };
+    *state.config.write().await = new_cfg.clone();
+    let _ = state.serial_tx.send(SerialCommand::PushConfig(fw_cfg)).await;
+    if reconnect_serial {
+        let _ = state.serial_tx.send(SerialCommand::Reconnect).await;
+    }
+
+    Ok(Json(new_cfg))
+}
+
+async fn get_layout(State(state): State<Arc<AppState>>) -> Json<Layout> {
+    Json(state.config.read().await.layout.clone())
+}
+
+async fn put_layout(
+    State(state): State<Arc<AppState>>,
+    Json(layout): Json<Layout>,
+) -> Result<Json<Layout>, (StatusCode, String)> {
+    validate_layout(&layout).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    {
+        let mut cfg = state.config.write().await;
+        cfg.layout = layout.clone();
+        save_config(&state.config_path, &cfg)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+    let _ = state
+        .serial_tx
+        .send(SerialCommand::PushLayout(layout.clone()))
+        .await;
+    Ok(Json(layout))
+}
+
+async fn post_layout_reset(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Layout>, (StatusCode, String)> {
+    let def = default_v1_layout();
+    {
+        let mut cfg = state.config.write().await;
+        cfg.layout = def.clone();
+        save_config(&state.config_path, &cfg)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+    let _ = state.serial_tx.send(SerialCommand::ResetLayout).await;
+    Ok(Json(def))
+}
+
+#[derive(Deserialize)]
+struct ScreenReq {
+    id: u8,
+}
+
+async fn post_screen(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ScreenReq>,
+) -> Result<StatusCode, StatusCode> {
+    if req.id >= 3 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    state.device_status.write().await.active_screen = req.id;
+    let _ = state.serial_tx.send(SerialCommand::SwitchScreen(req.id)).await;
+    let _ = state.ws_tx.send(WsEvent::Screen { id: req.id });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_sensors(State(state): State<Arc<AppState>>) -> Json<Vec<HardwareNode>> {
+    Json(state.snapshot.read().await.tree.clone())
+}
+
+async fn get_sd_logs(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<crate::protocol::SdFileEntry>>, (StatusCode, String)> {
+    let (tx, rx) = oneshot::channel();
+    state
+        .serial_tx
+        .send(SerialCommand::ListSdLogs(tx))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match rx.await {
+        Ok(Ok(files)) => Ok(Json(files)),
+        Ok(Err(e)) => Err((StatusCode::BAD_GATEWAY, e)),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+    }
+}
+
+pub fn is_safe_sd_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 40
+        && !name.contains("..")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
+}
+
+async fn get_sd_log_file(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> Result<Response, (StatusCode, String)> {
+    if !is_safe_sd_filename(&name) {
+        return Err((StatusCode::BAD_REQUEST, "invalid filename".into()));
+    }
+    let (tx, rx) = oneshot::channel();
+    state
+        .serial_tx
+        .send(SerialCommand::DownloadSdLog {
+            filename: name.clone(),
+            reply: tx,
+        })
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let data = match rx.await {
+        Ok(Ok(d)) => d,
+        Ok(Err(e)) => return Err((StatusCode::BAD_GATEWAY, e)),
+        Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+    };
+
+    let disp = format!("attachment; filename=\"{name}\"");
+    let mut resp = data.into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    if let Ok(hv) = HeaderValue::from_str(&disp) {
+        resp.headers_mut().insert(header::CONTENT_DISPOSITION, hv);
+    }
+    Ok(resp)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+enum WsInbound {
+    SubAll { en: bool },
+    Scr { id: u8 },
+    LayoutPreview { layout: Layout },
+}
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_ws(socket, state))
+}
+
+async fn handle_ws(mut socket: WebSocket, state: Arc<AppState>) {
+    let mut rx = state.ws_tx.subscribe();
+    let mut sub_all = false;
+
+    // Send initial status + telemetry snapshot immediately
+    let init_status = WsEvent::Status(state.device_status.read().await.clone());
+    if let Ok(txt) = serde_json::to_string(&init_status) {
+        let _ = socket.send(Message::Text(txt.into())).await;
+    }
+
+    loop {
+        tokio::select! {
+            evt = rx.recv() => {
+                match evt {
+                    Ok(ev) => {
+                        if let Ok(txt) = serde_json::to_string(&ev) {
+                            if socket.send(Message::Text(txt.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(Message::Text(txt))) => {
+                        if let Ok(cmd) = serde_json::from_str::<WsInbound>(&txt) {
+                            match cmd {
+                                WsInbound::SubAll { en } => {
+                                    if en && !sub_all {
+                                        sub_all = true;
+                                        state.all_sensors_subs.fetch_add(1, Ordering::Relaxed);
+                                    } else if !en && sub_all {
+                                        sub_all = false;
+                                        state.all_sensors_subs.fetch_sub(1, Ordering::Relaxed);
+                                    }
+                                }
+                                WsInbound::Scr { id } if id < 3 => {
+                                    state.device_status.write().await.active_screen = id;
+                                    let _ = state.serial_tx.send(SerialCommand::SwitchScreen(id)).await;
+                                    let _ = state.ws_tx.send(WsEvent::Screen { id });
+                                }
+                                WsInbound::LayoutPreview { layout } => {
+                                    if validate_layout(&layout).is_ok() {
+                                        let _ = state.serial_tx.send(SerialCommand::PushLayout(layout)).await;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if sub_all {
+        state.all_sensors_subs.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    fn test_state(lan_enabled: bool, lan_pin: Option<&str>) -> Arc<AppState> {
+        let mut cfg = AppConfig::default();
+        cfg.lan_enabled = lan_enabled;
+        cfg.lan_pin = lan_pin.map(str::to_string);
+        let (serial_tx, _) = mpsc::channel(8);
+        let (ws_tx, _) = broadcast::channel(8);
+        Arc::new(AppState {
+            config_path: std::env::temp_dir().join("esp32_hwm_test_cfg.json"),
+            config: Arc::new(RwLock::new(cfg)),
+            snapshot: RwLock::new(SensorSnapshot::default()),
+            latest_s1: RwLock::new(HashMap::new()),
+            latest_s2: RwLock::new(Vec::new()),
+            latest_s3: RwLock::new(Screen3Data {
+                nic: "NIC".into(),
+                down: 0,
+                up: 0,
+                down_pk: 0,
+                up_pk: 0,
+                unit: "Mbps".into(),
+            }),
+            nics_available: RwLock::new(Vec::new()),
+            device_status: Arc::new(RwLock::new(DeviceStatus::default())),
+            serial_tx,
+            ws_tx,
+            all_sensors_subs: AtomicUsize::new(0),
+        })
+    }
+
+    #[test]
+    fn filename_validation_blocks_traversal() {
+        assert!(is_safe_sd_filename("log_000001.csv"));
+        assert!(is_safe_sd_filename("events.log"));
+        assert!(!is_safe_sd_filename("../config.json"));
+        assert!(!is_safe_sd_filename("sub/file.csv"));
+        assert!(!is_safe_sd_filename("sub\\file.csv"));
+        assert!(!is_safe_sd_filename(""));
+    }
+
+    #[test]
+    fn layout_validation_rejects_over_24_widgets() {
+        let mut layout = default_v1_layout();
+        while layout.widgets.len() <= 24 {
+            layout.widgets.push(layout.widgets[0].clone());
+        }
+        assert!(validate_layout(&layout).is_err());
+    }
+
+    #[tokio::test]
+    async fn pin_guard_blocks_remote_without_pin_and_allows_with_pin() {
+        let state = test_state(true, Some("4242"));
+        let app = build_router(state);
+
+        let mut req_no_pin = Request::builder().uri("/api/config").body(Body::empty()).unwrap();
+        req_no_pin
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 50000))));
+        let res1 = app.clone().oneshot(req_no_pin).await.unwrap();
+        assert_eq!(res1.status(), StatusCode::UNAUTHORIZED);
+
+        let mut req_ok_pin = Request::builder()
+            .uri("/api/config")
+            .header("x-pin", "4242")
+            .body(Body::empty())
+            .unwrap();
+        req_ok_pin
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 50000))));
+        let res2 = app.oneshot(req_ok_pin).await.unwrap();
+        assert_eq!(res2.status(), StatusCode::OK);
+    }
+}
