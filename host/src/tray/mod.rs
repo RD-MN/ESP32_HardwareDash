@@ -9,7 +9,8 @@ use tokio::sync::RwLock;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+    DispatchMessageW, GetSystemMetrics, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, SM_CXSMICON,
+    SM_CYSMICON,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -60,9 +61,63 @@ pub fn open_dashboard_in_browser(port: u16) {
         .spawn();
 }
 
+/// Extract the best-matching single frame from a multi-size ICO into a valid 1-entry ICO.
+fn single_entry_ico(ico_bytes: &[u8], target_px: u32) -> Option<Vec<u8>> {
+    if ico_bytes.len() < 6 || u16::from_le_bytes([ico_bytes[2], ico_bytes[3]]) != 1 {
+        return None;
+    }
+    let count = u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]) as usize;
+    let dir_end = 6usize.checked_add(count.checked_mul(16)?)?;
+    if count == 0 || ico_bytes.len() < dir_end {
+        return None;
+    }
+
+    let mut best_ge: Option<(u32, usize, usize, usize)> = None;
+    let mut best_max: Option<(u32, usize, usize, usize)> = None;
+    for i in 0..count {
+        let entry_off = 6 + i * 16;
+        let entry = &ico_bytes[entry_off..entry_off + 16];
+        let w = if entry[0] == 0 { 256 } else { entry[0] as u32 };
+        let h = if entry[1] == 0 { 256 } else { entry[1] as u32 };
+        let size = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+        let data_off = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
+        if data_off.checked_add(size).is_none_or(|end| end > ico_bytes.len()) {
+            continue;
+        }
+        let dim = w.max(h);
+        if dim >= target_px && best_ge.is_none_or(|(d, ..)| dim < d) {
+            best_ge = Some((dim, entry_off, data_off, size));
+        }
+        if best_max.is_none_or(|(d, ..)| dim > d) {
+            best_max = Some((dim, entry_off, data_off, size));
+        }
+    }
+
+    let (_, entry_off, data_off, size) = best_ge.or(best_max)?;
+    let mut out = Vec::with_capacity(22 + size);
+    out.extend_from_slice(&ico_bytes[..4]);
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&ico_bytes[entry_off..entry_off + 12]);
+    out.extend_from_slice(&22u32.to_le_bytes());
+    out.extend_from_slice(&ico_bytes[data_off..data_off + size]);
+    Some(out)
+}
+
 fn load_tray_icon() -> tray_icon::Icon {
+    let (cx, cy) = unsafe {
+        (
+            GetSystemMetrics(SM_CXSMICON).max(16) as u32,
+            GetSystemMetrics(SM_CYSMICON).max(16) as u32,
+        )
+    };
+    if let Ok(icon) = tray_icon::Icon::from_resource(1, Some((cx, cy))) {
+        return icon;
+    }
+
     let ico_bytes = include_bytes!("../../../assets/icon.ico");
-    let img = image::load_from_memory_with_format(ico_bytes, image::ImageFormat::Ico)
+    let selected = single_entry_ico(ico_bytes, cx.max(cy));
+    let src = selected.as_deref().unwrap_or(ico_bytes);
+    let img = image::load_from_memory_with_format(src, image::ImageFormat::Ico)
         .expect("valid assets/icon.ico")
         .into_rgba8();
     let (w, h) = img.dimensions();
@@ -202,4 +257,26 @@ pub fn run_tray_loop(
     }
 
     drop(tray);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::GenericImageView;
+
+    #[test]
+    fn single_entry_ico_selects_native_small_frames() {
+        let ico_bytes = include_bytes!("../../../assets/icon.ico");
+        for (target, expected) in [(16, 16), (20, 24), (24, 24), (32, 32)] {
+            let single = single_entry_ico(ico_bytes, target).expect("valid ico frame");
+            let img = image::load_from_memory_with_format(&single, image::ImageFormat::Ico)
+                .expect("decode single ico frame");
+            assert_eq!(img.dimensions(), (expected, expected));
+        }
+    }
+
+    #[test]
+    fn load_tray_icon_succeeds() {
+        let _icon = load_tray_icon();
+    }
 }
