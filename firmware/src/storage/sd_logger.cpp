@@ -218,6 +218,15 @@ bool SdRingLogger::list_logs(JsonArray out) {
             f.close();
         }
     }
+    if (SD.exists(EVENTS_PREV_PATH)) {
+        File f = SD.open(EVENTS_PREV_PATH, FILE_READ);
+        if (f) {
+            JsonObject obj = out.add<JsonObject>();
+            obj["n"] = "events.prev.log";
+            obj["b"] = f.size();
+            f.close();
+        }
+    }
 
     File dir = SD.open(TELEM_DIR);
     if (!dir || !dir.isDirectory()) return true;
@@ -258,4 +267,79 @@ int SdRingLogger::read_chunk(const char* filename, uint32_t offset, uint8_t* out
     int n = f.read(out_buf, max_len);
     f.close();
     return n;
+}
+
+namespace {
+bool wipe_dir_recursive(const char* dir_path, uint8_t depth) {
+    if (depth > 6) return false;
+    File dir = SD.open(dir_path);
+    if (!dir || !dir.isDirectory()) {
+        if (dir) dir.close();
+        return false;
+    }
+
+    char child[96];
+    while (true) {
+        File entry = dir.openNextFile();
+        if (!entry) break;
+        bool is_dir = entry.isDirectory();
+        const char* raw_name = entry.name();
+        const char* base = strrchr(raw_name, '/');
+        base = base ? base + 1 : raw_name;
+        if (strcmp(dir_path, "/") == 0) {
+            snprintf(child, sizeof(child), "/%s", base);
+        } else {
+            snprintf(child, sizeof(child), "%s/%s", dir_path, base);
+        }
+        entry.close();
+
+        if (!base[0] || strcmp(base, ".") == 0 || strcmp(base, "..") == 0) {
+            continue;
+        }
+        if (is_dir) {
+            wipe_dir_recursive(child, depth + 1);
+            SD.rmdir(child);
+        } else {
+            SD.remove(child);
+        }
+    }
+    dir.close();
+    return true;
+}
+} // namespace
+
+bool SdRingLogger::wipe_card(uint32_t unix_ts, const char*& err_out) {
+    if (!sd_ok_) {
+        if (!SD.begin(SD_CS, g_sd_spi, SD_SPI_FREQ)) {
+            err_out = "sd_not_mounted";
+            return false;
+        }
+        sd_ok_ = true;
+    }
+
+    ram_len_ = 0;
+    if (!wipe_dir_recursive("/", 0)) {
+        err_out = "wipe_dir_failed";
+        return false;
+    }
+
+    min_idx_ = 1;
+    max_idx_ = 1;
+    total_bytes_ = 0;
+    active_size_ = 0;
+    last_flush_ms_ = millis();
+
+    if (!SD.exists(LOG_ROOT) && !SD.mkdir(LOG_ROOT)) {
+        err_out = "mkdir_logs_failed";
+        return false;
+    }
+    if (!SD.exists(TELEM_DIR) && !SD.mkdir(TELEM_DIR)) {
+        err_out = "mkdir_telemetry_failed";
+        return false;
+    }
+
+    ensure_active_chunk();
+    log_event("INFO", "sd_wiped", unix_ts);
+    err_out = nullptr;
+    return true;
 }

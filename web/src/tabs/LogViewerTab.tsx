@@ -1,0 +1,324 @@
+import { useState } from 'preact/hooks';
+import { api } from '../api';
+import type { SdFileEntry } from '../types';
+
+type LogKind = 'telemetry' | 'events';
+
+interface TelemetryRow {
+  unixTs: number;
+  cpuPct: number;
+  cpuTemp: string;
+  cpuW: number;
+  gpuPct: number;
+  gpuTemp: string;
+  gpuW: number;
+  fps: number;
+  ramMb: number;
+  vramMb: number;
+  downBps: number;
+  upBps: number;
+}
+
+interface EventRow {
+  unixTs: number;
+  level: string;
+  message: string;
+}
+
+function formatLocalTime(unixTs: number): string {
+  if (!unixTs || Number.isNaN(unixTs)) return 'Unsynced';
+  return new Date(unixTs * 1000).toLocaleString();
+}
+
+function formatSpeed(bps: number): string {
+  if (!Number.isFinite(bps) || bps <= 0) return '0 Kbps';
+  const mbps = bps / 1_000_000;
+  if (mbps >= 1) return `${mbps >= 100 ? Math.round(mbps) : mbps.toFixed(1)} Mbps`;
+  return `${Math.round(bps / 1000)} Kbps`;
+}
+
+function parseTelemetryCsv(raw: string): TelemetryRow[] {
+  const rows: TelemetryRow[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('unix_ts')) continue;
+    const cols = trimmed.split(',');
+    if (cols.length < 12) continue;
+    rows.push({
+      unixTs: Number(cols[0]) || 0,
+      cpuPct: Number(cols[1]) || 0,
+      cpuTemp: cols[2] || '0',
+      cpuW: Number(cols[3]) || 0,
+      gpuPct: Number(cols[4]) || 0,
+      gpuTemp: cols[5] || '0',
+      gpuW: Number(cols[6]) || 0,
+      fps: Number(cols[7]) || 0,
+      ramMb: Number(cols[8]) || 0,
+      vramMb: Number(cols[9]) || 0,
+      downBps: Number(cols[10]) || 0,
+      upBps: Number(cols[11]) || 0,
+    });
+  }
+  return rows.reverse();
+}
+
+function parseEventsLog(raw: string): EventRow[] {
+  const rows: EventRow[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const m = trimmed.match(/^\[(\d+)\]\s+\[([A-Za-z]+)\]\s+(.*)$/);
+    if (m) {
+      rows.push({
+        unixTs: Number(m[1]) || 0,
+        level: m[2].toUpperCase(),
+        message: m[3],
+      });
+    } else {
+      rows.push({ unixTs: 0, level: 'INFO', message: trimmed });
+    }
+  }
+  return rows.reverse();
+}
+
+function levelColor(level: string): string {
+  if (level === 'ERR' || level === 'ERROR') return 'var(--red)';
+  if (level === 'WARN' || level === 'WARNING') return 'var(--amber)';
+  return 'var(--cyan)';
+}
+
+export function LogViewerTab() {
+  const [logKind, setLogKind] = useState<LogKind | null>(null);
+  const [files, setFiles] = useState<SdFileEntry[]>([]);
+  const [selectedFile, setSelectedFile] = useState<string>('');
+  const [telemRows, setTelemRows] = useState<TelemetryRow[]>([]);
+  const [eventRows, setEventRows] = useState<EventRow[]>([]);
+  const [showAllRows, setShowAllRows] = useState(false);
+  const [loadingList, setLoadingList] = useState(false);
+  const [loadingContent, setLoadingContent] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const filterFiles = (all: SdFileEntry[], kind: LogKind): SdFileEntry[] => {
+    if (kind === 'telemetry') {
+      return all
+        .filter((f) => f.n.startsWith('log_') && f.n.endsWith('.csv'))
+        .sort((a, b) => b.n.localeCompare(a.n));
+    }
+    return all
+      .filter((f) => f.n === 'events.log' || f.n === 'events.prev.log')
+      .sort((a, b) => a.n.localeCompare(b.n));
+  };
+
+  const refreshList = async (kind: LogKind) => {
+    setLoadingList(true);
+    setErr(null);
+    try {
+      const all = await api.sdLogs();
+      setFiles(all);
+      const filtered = filterFiles(all, kind);
+      setSelectedFile((prev) =>
+        filtered.some((f) => f.n === prev) ? prev : (filtered[0]?.n ?? '')
+      );
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to list SD logs');
+    } finally {
+      setLoadingList(false);
+    }
+  };
+
+  const selectKind = async (kind: LogKind) => {
+    setLogKind(kind);
+    setTelemRows([]);
+    setEventRows([]);
+    setShowAllRows(false);
+    await refreshList(kind);
+  };
+
+  const loadSelectedFile = async () => {
+    if (!logKind || !selectedFile) return;
+    setLoadingContent(true);
+    setErr(null);
+    setShowAllRows(false);
+    try {
+      const text = await api.sdReadText(selectedFile);
+      if (logKind === 'telemetry') {
+        setTelemRows(parseTelemetryCsv(text));
+        setEventRows([]);
+      } else {
+        setEventRows(parseEventsLog(text));
+        setTelemRows([]);
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to load log file');
+    } finally {
+      setLoadingContent(false);
+    }
+  };
+
+  const visibleFiles = logKind ? filterFiles(files, logKind) : [];
+  const totalCount = logKind === 'telemetry' ? telemRows.length : eventRows.length;
+  const shownTelem = showAllRows ? telemRows : telemRows.slice(0, 500);
+  const shownEvents = showAllRows ? eventRows : eventRows.slice(0, 500);
+
+  return (
+    <div class="glass-card">
+      <div class="card-title">
+        <span>ESP32 SD Card Log Viewer</span>
+        <div class="row">
+          <button
+            type="button"
+            class={`btn ${logKind === 'telemetry' ? 'primary' : ''}`}
+            onClick={() => selectKind('telemetry')}
+          >
+            Telemetry (log_*.csv)
+          </button>
+          <button
+            type="button"
+            class={`btn ${logKind === 'events' ? 'primary' : ''}`}
+            onClick={() => selectKind('events')}
+          >
+            Events (events.log)
+          </button>
+        </div>
+      </div>
+
+      {!logKind ? (
+        <div style={{ padding: '28px', textAlign: 'center', color: 'var(--muted)', fontSize: '13.5px' }}>
+          Select a log type above (<strong>Telemetry</strong> or <strong>Events</strong>) to browse and inspect logs stored on the ESP32 microSD card.
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div class="row">
+            <select
+              value={selectedFile}
+              onChange={(e) => setSelectedFile((e.target as HTMLSelectElement).value)}
+              style={{ minWidth: '240px' }}
+              disabled={loadingList || visibleFiles.length === 0}
+            >
+              {visibleFiles.length === 0 ? (
+                <option value="">No {logKind} files found</option>
+              ) : (
+                visibleFiles.map((f) => (
+                  <option key={f.n} value={f.n}>
+                    {f.n} ({(f.b / 1024).toFixed(1)} KB)
+                  </option>
+                ))
+              )}
+            </select>
+            <button
+              type="button"
+              class="btn"
+              disabled={loadingList}
+              onClick={() => refreshList(logKind)}
+            >
+              {loadingList ? 'Listing...' : 'Refresh List'}
+            </button>
+            <button
+              type="button"
+              class="btn primary"
+              disabled={loadingContent || !selectedFile}
+              onClick={loadSelectedFile}
+            >
+              {loadingContent ? 'Downloading...' : 'Load / Refresh'}
+            </button>
+            {totalCount > 0 && (
+              <span class="pill">
+                {totalCount} {logKind === 'telemetry' ? 'samples' : 'events'}
+              </span>
+            )}
+          </div>
+
+          {err && (
+            <div style={{ color: 'var(--red)', fontSize: '13px' }}>{err}</div>
+          )}
+
+          {logKind === 'telemetry' && telemRows.length > 0 && (
+            <div style={{ overflowX: 'auto' }}>
+              <table class="sensor-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>CPU</th>
+                    <th>GPU</th>
+                    <th>FPS</th>
+                    <th>RAM / VRAM</th>
+                    <th>Down / Up</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shownTelem.map((r, idx) => (
+                    <tr key={`${r.unixTs}-${idx}`}>
+                      <td class="mono" style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>
+                        {formatLocalTime(r.unixTs)}
+                      </td>
+                      <td class="mono">
+                        {r.cpuPct}% · {r.cpuTemp}°C · {r.cpuW}W
+                      </td>
+                      <td class="mono">
+                        {r.gpuPct}% · {r.gpuTemp}°C · {r.gpuW}W
+                      </td>
+                      <td class="mono">{r.fps}</td>
+                      <td class="mono">
+                        {r.ramMb} / {r.vramMb} MB
+                      </td>
+                      <td class="mono" style={{ whiteSpace: 'nowrap' }}>
+                        <span style={{ color: 'var(--cyan)' }}>↓ {formatSpeed(r.downBps)}</span>
+                        {' / '}
+                        <span style={{ color: 'var(--purple)' }}>↑ {formatSpeed(r.upBps)}</span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {logKind === 'events' && eventRows.length > 0 && (
+            <div style={{ overflowX: 'auto' }}>
+              <table class="sensor-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Level</th>
+                    <th>Message</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shownEvents.map((ev, idx) => (
+                    <tr key={`${ev.unixTs}-${idx}`}>
+                      <td class="mono" style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>
+                        {formatLocalTime(ev.unixTs)}
+                      </td>
+                      <td>
+                        <span
+                          class="pill mono"
+                          style={{
+                            padding: '2px 8px',
+                            fontSize: '11px',
+                            color: levelColor(ev.level),
+                            borderColor: levelColor(ev.level),
+                          }}
+                        >
+                          {ev.level}
+                        </span>
+                      </td>
+                      <td class="mono" style={{ fontSize: '12.5px' }}>{ev.message}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {totalCount > 500 && !showAllRows && (
+            <div class="row">
+              <button type="button" class="btn" onClick={() => setShowAllRows(true)}>
+                Show all {totalCount} rows (currently showing latest 500)
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

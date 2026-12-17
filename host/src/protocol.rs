@@ -242,6 +242,12 @@ pub struct SdLsMsg {
     pub t: &'static str,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct SdWipeMsg {
+    pub t: &'static str,
+    pub seq: u16,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SdFileEntry {
     pub n: String,

@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { api, createWsClient, setSavedPin, UnauthorizedError } from './api';
 import { EditorTab } from './tabs/EditorTab';
+import { LogViewerTab } from './tabs/LogViewerTab';
 import { MirrorTab } from './tabs/MirrorTab';
 import { SensorsTab } from './tabs/SensorsTab';
 import { SettingsTab } from './tabs/SettingsTab';
 import type { AppConfig, DeviceStatus, Layout, PortInfo, Screen3Data, WsEvent } from './types';
 
-type Tab = 'mirror' | 'sensors' | 'editor' | 'settings';
+type Tab = 'mirror' | 'sensors' | 'editor' | 'logs' | 'settings';
 
 const EMPTY_S3: Screen3Data = { nic: 'NIC', down: 0, up: 0, down_pk: 0, up_pk: 0, unit: 'Mbps' };
 
@@ -146,6 +147,7 @@ export function App() {
             ['mirror', 'Display Mirror'],
             ['sensors', 'All Sensors'],
             ['editor', 'Screen 1 Editor'],
+            ['logs', 'Log Viewer'],
             ['settings', 'Settings & SD Logs'],
           ] as [Tab, string][]).map(([key, label]) => (
             <button
@@ -210,6 +212,7 @@ export function App() {
               onResetLayout={handleResetLayout}
             />
           )}
+          {tab === 'logs' && <LogViewerTab />}
           {tab === 'settings' && (
             <SettingsTab
               config={config}

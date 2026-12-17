@@ -13,7 +13,9 @@ export function SettingsTab({ config, ports, nics, onSaveConfig }: Props) {
   const [draft, setDraft] = useState<AppConfig>(config);
   const [logs, setLogs] = useState<SdFileEntry[]>([]);
   const [logsErr, setLogsErr] = useState<string | null>(null);
+  const [logsMsg, setLogsMsg] = useState<string | null>(null);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [wipingSd, setWipingSd] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -33,12 +35,33 @@ export function SettingsTab({ config, ports, nics, onSaveConfig }: Props) {
   const refreshSdLogs = async () => {
     setLoadingLogs(true);
     setLogsErr(null);
+    setLogsMsg(null);
     try {
       setLogs(await api.sdLogs());
     } catch (err) {
       setLogsErr(err instanceof Error ? err.message : 'Failed to list SD logs');
     } finally {
       setLoadingLogs(false);
+    }
+  };
+
+  const wipeSdCard = async () => {
+    if (!window.confirm('Delete all files on the ESP32 microSD card?')) return;
+    setWipingSd(true);
+    setLogsErr(null);
+    setLogsMsg(null);
+    try {
+      await api.sdWipe();
+      setLogsMsg('SD card wiped and fresh logs initialized');
+      try {
+        setLogs(await api.sdLogs());
+      } catch {
+        // ignore list refresh failure
+      }
+    } catch (err) {
+      setLogsErr(err instanceof Error ? err.message : 'Failed to wipe SD card');
+    } finally {
+      setWipingSd(false);
     }
   };
 
@@ -219,10 +242,16 @@ export function SettingsTab({ config, ports, nics, onSaveConfig }: Props) {
       <div class="glass-card">
         <div class="card-title">
           <span>ESP32 SD Card Ring Logs</span>
-          <button type="button" class="btn" disabled={loadingLogs} onClick={refreshSdLogs}>
-            {loadingLogs ? 'Reading SD...' : 'List SD Logs'}
-          </button>
+          <div class="row">
+            <button type="button" class="btn" disabled={loadingLogs || wipingSd} onClick={refreshSdLogs}>
+              {loadingLogs ? 'Reading SD...' : 'List SD Logs'}
+            </button>
+            <button type="button" class="btn danger" disabled={loadingLogs || wipingSd} onClick={wipeSdCard}>
+              {wipingSd ? 'Wiping SD...' : 'Wipe SD Card'}
+            </button>
+          </div>
         </div>
+        {logsMsg && <div style={{ color: 'var(--green)', fontSize: '13px', marginBottom: '8px' }}>{logsMsg}</div>}
         {logsErr && <div style={{ color: 'var(--red)', fontSize: '13px', marginBottom: '8px' }}>{logsErr}</div>}
         {logs.length === 0 ? (
           <div style={{ color: 'var(--muted)', fontSize: '13px' }}>

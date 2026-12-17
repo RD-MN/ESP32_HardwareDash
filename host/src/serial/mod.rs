@@ -1,7 +1,8 @@
 use crate::config::AppConfig;
 use crate::protocol::{
     crc8_maxim, frame_with_crc, AckMsg, CfgSetMsg, HelloAck, HelloMsg, Layout, LayoutResetMsg,
-    LayoutSetMsg, ScrMsg, SdChunkMsg, SdFileEntry, SdGetMsg, SdLsMsg, SdLsRes, PROTO_VERSION,
+    LayoutSetMsg, ScrMsg, SdChunkMsg, SdFileEntry, SdGetMsg, SdLsMsg, SdLsRes, SdWipeMsg,
+    PROTO_VERSION,
 };
 use base64::Engine;
 use chrono::Local;
@@ -38,6 +39,7 @@ pub enum SerialCommand {
         filename: String,
         reply: oneshot::Sender<Result<Vec<u8>, String>>,
     },
+    WipeSd(oneshot::Sender<Result<(), String>>),
     Reconnect,
 }
 
@@ -210,6 +212,9 @@ pub fn spawn_serial_worker(
                         }
                         SerialCommand::DownloadSdLog { reply, .. } => {
                             let _ = reply.send(Err("ESP32 not connected".into()));
+                        }
+                        SerialCommand::WipeSd(tx) => {
+                            let _ = tx.send(Err("ESP32 not connected".into()));
                         }
                         _ => {}
                     }
@@ -402,6 +407,26 @@ pub fn spawn_serial_worker(
                         }
                         let _ = reply.send(res);
                     }
+                    Ok(SerialCommand::WipeSd(reply)) => {
+                        match exec_sd_wipe(&mut port, &mut reader, &mut seq) {
+                            Ok(Ok(())) => {
+                                let mut st = status.blocking_write();
+                                st.sd_ok = true;
+                                st.sd_mb = 0;
+                                let _ = reply.send(Ok(()));
+                            }
+                            Ok(Err(proto_err)) => {
+                                if proto_err == "sd_not_mounted" {
+                                    status.blocking_write().sd_ok = false;
+                                }
+                                let _ = reply.send(Err(proto_err));
+                            }
+                            Err(io_err) => {
+                                broken = true;
+                                let _ = reply.send(Err(io_err));
+                            }
+                        }
+                    }
                     Ok(SerialCommand::Reconnect) => {
                         break;
                     }
@@ -521,4 +546,41 @@ fn exec_sd_download(
             return Err("sd_get chunk timeout".into());
         }
     }
+}
+
+fn exec_sd_wipe(
+    port: &mut Box<dyn SerialPort>,
+    reader: &mut BufReader<Box<dyn SerialPort>>,
+    seq: &mut u16,
+) -> Result<Result<(), String>, String> {
+    *seq = seq.wrapping_add(1);
+    let req = serde_json::to_string(&SdWipeMsg {
+        t: "sd_wipe",
+        seq: *seq,
+    })
+    .map_err(|e| e.to_string())?;
+    writeln!(port, "{req}").map_err(|e| e.to_string())?;
+    port.flush().map_err(|e| e.to_string())?;
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut line = String::new();
+    while Instant::now() < deadline {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => return Err("serial closed".into()),
+            Ok(_) => {
+                if let Ok(ack) = serde_json::from_str::<AckMsg>(line.trim()) {
+                    if ack.t == "sd_wipe_ack" && ack.seq == *seq {
+                        if ack.ok {
+                            return Ok(Ok(()));
+                        }
+                        return Ok(Err(ack.err.unwrap_or_else(|| "sd_wipe_failed".into())));
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("sd_wipe timeout".into())
 }

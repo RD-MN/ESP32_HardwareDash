@@ -135,6 +135,11 @@ void SerialProtocol::handle_line(const char* line, size_t len, uint32_t now_ms) 
         Serial.write('\n');
     } else if (strcmp(t, "sd_get") == 0) {
         handle_sd_get(doc);
+    } else if (strcmp(t, "sd_wipe") == 0) {
+        uint16_t seq = doc["seq"] | 0;
+        const char* err_msg = nullptr;
+        bool ok = sd_->wipe_card(current_unix_ts(now_ms), err_msg);
+        send_ack("sd_wipe_ack", seq, ok, ok ? nullptr : err_msg);
     }
 }
 

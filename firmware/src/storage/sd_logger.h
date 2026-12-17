@@ -34,6 +34,7 @@ public:
 
     bool list_logs(JsonArray out);
     int read_chunk(const char* filename, uint32_t offset, uint8_t* out_buf, size_t max_len);
+    bool wipe_card(uint32_t unix_ts, const char*& err_out);
 
 private:
     bool sd_ok_ = false;

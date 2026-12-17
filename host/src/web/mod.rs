@@ -64,6 +64,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/sensors", get(get_sensors))
         .route("/api/sd/logs", get(get_sd_logs))
         .route("/api/sd/logs/{name}", get(get_sd_log_file))
+        .route("/api/sd/wipe", post(post_sd_wipe))
         .route("/ws", get(ws_handler))
         .layer(middleware::from_fn_with_state(state.clone(), pin_auth_middleware))
         .with_state(state);
@@ -319,6 +320,22 @@ async fn get_sd_log_file(
     Ok(resp)
 }
 
+async fn post_sd_wipe(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let (tx, rx) = oneshot::channel();
+    state
+        .serial_tx
+        .send(SerialCommand::WipeSd(tx))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match rx.await {
+        Ok(Ok(())) => Ok(Json(serde_json::json!({ "ok": true }))),
+        Ok(Err(e)) => Err((StatusCode::BAD_GATEWAY, e)),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum WsInbound {
@@ -479,7 +496,18 @@ mod tests {
         req_index
             .extensions_mut()
             .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 50000))));
-        let res3 = app.oneshot(req_index).await.unwrap();
+        let res3 = app.clone().oneshot(req_index).await.unwrap();
         assert_eq!(res3.status(), StatusCode::OK);
+
+        let mut req_wipe_no_pin = Request::builder()
+            .method("POST")
+            .uri("/api/sd/wipe")
+            .body(Body::empty())
+            .unwrap();
+        req_wipe_no_pin
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 50000))));
+        let res4 = app.oneshot(req_wipe_no_pin).await.unwrap();
+        assert_eq!(res4.status(), StatusCode::UNAUTHORIZED);
     }
 }
