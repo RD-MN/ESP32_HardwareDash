@@ -1,0 +1,56 @@
+#ifndef SD_LOGGER_H
+#define SD_LOGGER_H
+
+#include "../config.h"
+#include <ArduinoJson.h>
+#include <stdint.h>
+#include <stddef.h>
+
+struct SdTelemetrySample {
+    uint32_t unix_ts;
+    uint8_t cpu_pct;
+    float cpu_temp;
+    uint16_t cpu_w;
+    uint8_t gpu_pct;
+    float gpu_temp;
+    uint16_t gpu_w;
+    uint16_t fps;
+    uint32_t ram_mb;
+    uint32_t vram_mb;
+    uint32_t net_down_bps;
+    uint32_t net_up_bps;
+};
+
+class SdRingLogger {
+public:
+    bool init();
+    bool is_ok() const { return sd_ok_; }
+    uint32_t total_mb() const { return static_cast<uint32_t>(total_bytes_ / (1024ULL * 1024ULL)); }
+
+    void append_telemetry(const SdTelemetrySample& s, uint32_t now_ms);
+    void tick_flush(uint32_t now_ms);
+    void flush();
+    void log_event(const char* level, const char* msg, uint32_t unix_ts = 0);
+
+    bool list_logs(JsonArray out);
+    int read_chunk(const char* filename, uint32_t offset, uint8_t* out_buf, size_t max_len);
+
+private:
+    bool sd_ok_ = false;
+    uint32_t min_idx_ = 1;
+    uint32_t max_idx_ = 1;
+    uint64_t total_bytes_ = 0;
+    uint32_t active_size_ = 0;
+    uint32_t last_flush_ms_ = 0;
+
+    char ram_buf_[4096]{};
+    size_t ram_len_ = 0;
+
+    void scan_existing();
+    void ensure_active_chunk();
+    void enforce_quota(uint32_t needed_bytes);
+    void rotate_chunk();
+    static bool is_safe_filename(const char* name);
+};
+
+#endif // SD_LOGGER_H

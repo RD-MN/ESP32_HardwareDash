@@ -1,0 +1,261 @@
+#include "sd_logger.h"
+#include <Arduino.h>
+#include <SD.h>
+#include <SPI.h>
+#include <stdio.h>
+#include <string.h>
+
+namespace {
+SPIClass g_sd_spi(VSPI);
+constexpr const char* LOG_ROOT = "/logs";
+constexpr const char* TELEM_DIR = "/logs/telemetry";
+constexpr const char* EVENTS_PATH = "/logs/events.log";
+constexpr const char* EVENTS_PREV_PATH = "/logs/events.prev.log";
+constexpr const char* CSV_HEADER =
+    "unix_ts,cpu_pct,cpu_temp,cpu_w,gpu_pct,gpu_temp,gpu_w,fps,ram_mb,vram_mb,net_down_bps,net_up_bps\n";
+
+void chunk_path(uint32_t idx, char* out, size_t len) {
+    snprintf(out, len, "%s/log_%06lu.csv", TELEM_DIR, static_cast<unsigned long>(idx));
+}
+
+bool parse_chunk_index(const char* name, uint32_t& idx_out) {
+    const char* base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+    unsigned long val = 0;
+    if (sscanf(base, "log_%lu.csv", &val) == 1) {
+        idx_out = static_cast<uint32_t>(val);
+        return true;
+    }
+    return false;
+}
+} // namespace
+
+bool SdRingLogger::init() {
+    g_sd_spi.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
+    if (!SD.begin(SD_CS, g_sd_spi, SD_SPI_FREQ)) {
+        sd_ok_ = false;
+        return false;
+    }
+    sd_ok_ = true;
+
+    if (!SD.exists(LOG_ROOT)) SD.mkdir(LOG_ROOT);
+    if (!SD.exists(TELEM_DIR)) SD.mkdir(TELEM_DIR);
+
+    scan_existing();
+    ensure_active_chunk();
+    last_flush_ms_ = millis();
+    return true;
+}
+
+void SdRingLogger::scan_existing() {
+    min_idx_ = UINT32_MAX;
+    max_idx_ = 0;
+    total_bytes_ = 0;
+    active_size_ = 0;
+
+    File dir = SD.open(TELEM_DIR);
+    if (!dir || !dir.isDirectory()) return;
+
+    File entry = dir.openNextFile();
+    while (entry) {
+        if (!entry.isDirectory()) {
+            uint32_t idx = 0;
+            if (parse_chunk_index(entry.name(), idx)) {
+                uint32_t sz = entry.size();
+                total_bytes_ += sz;
+                if (idx < min_idx_) min_idx_ = idx;
+                if (idx > max_idx_) {
+                    max_idx_ = idx;
+                    active_size_ = sz;
+                }
+            }
+        }
+        entry.close();
+        entry = dir.openNextFile();
+    }
+    dir.close();
+
+    if (max_idx_ == 0) {
+        min_idx_ = 1;
+        max_idx_ = 1;
+        active_size_ = 0;
+    }
+}
+
+void SdRingLogger::enforce_quota(uint32_t needed_bytes) {
+    while ((total_bytes_ + needed_bytes > SD_QUOTA_BYTES) && (min_idx_ < max_idx_)) {
+        char path[48];
+        chunk_path(min_idx_, path, sizeof(path));
+        if (SD.exists(path)) {
+            File f = SD.open(path, FILE_READ);
+            uint32_t sz = f ? f.size() : 0;
+            if (f) f.close();
+            if (SD.remove(path)) {
+                total_bytes_ = (total_bytes_ >= sz) ? (total_bytes_ - sz) : 0;
+            }
+        }
+        min_idx_++;
+    }
+}
+
+void SdRingLogger::ensure_active_chunk() {
+    char path[48];
+    chunk_path(max_idx_, path, sizeof(path));
+    if (!SD.exists(path)) {
+        enforce_quota(SD_CHUNK_MAX_BYTES);
+        File f = SD.open(path, FILE_WRITE);
+        if (f) {
+            size_t n = f.print(CSV_HEADER);
+            f.close();
+            active_size_ = static_cast<uint32_t>(n);
+            total_bytes_ += active_size_;
+        }
+    }
+}
+
+void SdRingLogger::rotate_chunk() {
+    max_idx_++;
+    active_size_ = 0;
+    ensure_active_chunk();
+}
+
+void SdRingLogger::append_telemetry(const SdTelemetrySample& s, uint32_t now_ms) {
+    if (!sd_ok_) return;
+
+    char row[144];
+    int len = snprintf(
+        row, sizeof(row),
+        "%lu,%u,%.1f,%u,%u,%.1f,%u,%u,%lu,%lu,%lu,%lu\n",
+        static_cast<unsigned long>(s.unix_ts),
+        s.cpu_pct, s.cpu_temp, s.cpu_w,
+        s.gpu_pct, s.gpu_temp, s.gpu_w,
+        s.fps,
+        static_cast<unsigned long>(s.ram_mb),
+        static_cast<unsigned long>(s.vram_mb),
+        static_cast<unsigned long>(s.net_down_bps),
+        static_cast<unsigned long>(s.net_up_bps));
+    if (len <= 0 || static_cast<size_t>(len) >= sizeof(row)) return;
+
+    if (ram_len_ + static_cast<size_t>(len) >= sizeof(ram_buf_)) {
+        flush();
+    }
+    memcpy(ram_buf_ + ram_len_, row, static_cast<size_t>(len));
+    ram_len_ += static_cast<size_t>(len);
+
+    if (ram_len_ >= SD_FLUSH_BYTES) {
+        flush();
+        last_flush_ms_ = now_ms;
+    }
+}
+
+void SdRingLogger::tick_flush(uint32_t now_ms) {
+    if (!sd_ok_ || ram_len_ == 0) return;
+    if (now_ms - last_flush_ms_ >= SD_FLUSH_MS) {
+        flush();
+        last_flush_ms_ = now_ms;
+    }
+}
+
+void SdRingLogger::flush() {
+    if (!sd_ok_ || ram_len_ == 0) return;
+
+    if (active_size_ + ram_len_ > SD_CHUNK_MAX_BYTES) {
+        rotate_chunk();
+    }
+
+    char path[48];
+    chunk_path(max_idx_, path, sizeof(path));
+    File f = SD.open(path, FILE_APPEND);
+    if (f) {
+        size_t written = f.write(reinterpret_cast<const uint8_t*>(ram_buf_), ram_len_);
+        f.close();
+        active_size_ += static_cast<uint32_t>(written);
+        total_bytes_ += static_cast<uint32_t>(written);
+    }
+    ram_len_ = 0;
+}
+
+void SdRingLogger::log_event(const char* level, const char* msg, uint32_t unix_ts) {
+    if (!sd_ok_) return;
+    if (SD.exists(EVENTS_PATH)) {
+        File chk = SD.open(EVENTS_PATH, FILE_READ);
+        uint32_t sz = chk ? chk.size() : 0;
+        if (chk) chk.close();
+        if (sz >= SD_EVENTS_MAX_BYTES) {
+            if (SD.exists(EVENTS_PREV_PATH)) SD.remove(EVENTS_PREV_PATH);
+            SD.rename(EVENTS_PATH, EVENTS_PREV_PATH);
+        }
+    }
+    File f = SD.open(EVENTS_PATH, FILE_APPEND);
+    if (f) {
+        f.printf("[%lu] [%s] %s\n", static_cast<unsigned long>(unix_ts), level, msg);
+        f.close();
+    }
+}
+
+bool SdRingLogger::is_safe_filename(const char* name) {
+    if (!name || !name[0] || strlen(name) > 40) return false;
+    if (strstr(name, "..") || strchr(name, '/') || strchr(name, '\\')) return false;
+    for (const char* p = name; *p; ++p) {
+        char c = *p;
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool SdRingLogger::list_logs(JsonArray out) {
+    if (!sd_ok_) return false;
+    flush();
+
+    if (SD.exists(EVENTS_PATH)) {
+        File f = SD.open(EVENTS_PATH, FILE_READ);
+        if (f) {
+            JsonObject obj = out.add<JsonObject>();
+            obj["n"] = "events.log";
+            obj["b"] = f.size();
+            f.close();
+        }
+    }
+
+    File dir = SD.open(TELEM_DIR);
+    if (!dir || !dir.isDirectory()) return true;
+    File entry = dir.openNextFile();
+    while (entry) {
+        if (!entry.isDirectory()) {
+            const char* base = strrchr(entry.name(), '/');
+            base = base ? base + 1 : entry.name();
+            JsonObject obj = out.add<JsonObject>();
+            obj["n"] = base;
+            obj["b"] = entry.size();
+        }
+        entry.close();
+        entry = dir.openNextFile();
+    }
+    dir.close();
+    return true;
+}
+
+int SdRingLogger::read_chunk(const char* filename, uint32_t offset, uint8_t* out_buf, size_t max_len) {
+    if (!sd_ok_ || !is_safe_filename(filename)) return -1;
+    flush();
+
+    char path[64];
+    if (strcmp(filename, "events.log") == 0 || strcmp(filename, "events.prev.log") == 0) {
+        snprintf(path, sizeof(path), "%s/%s", LOG_ROOT, filename);
+    } else {
+        snprintf(path, sizeof(path), "%s/%s", TELEM_DIR, filename);
+    }
+
+    File f = SD.open(path, FILE_READ);
+    if (!f) return -1;
+    if (offset >= f.size()) {
+        f.close();
+        return 0;
+    }
+    f.seek(offset);
+    int n = f.read(out_buf, max_len);
+    f.close();
+    return n;
+}

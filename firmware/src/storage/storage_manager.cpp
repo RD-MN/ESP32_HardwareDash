@@ -1,0 +1,124 @@
+#include "storage_manager.h"
+#include <LittleFS.h>
+
+namespace {
+constexpr const char* LAYOUT_PATH = "/layout.json";
+constexpr const char* LAYOUT_TMP = "/layout.tmp";
+constexpr const char* CONFIG_PATH = "/config.json";
+constexpr const char* CONFIG_TMP = "/config.tmp";
+
+// Seed layout matching v1 preview (320x240, clear of 14px bottom page dots)
+constexpr const char* DEFAULT_LAYOUT_JSON = R"JSON({
+  "ver": 1,
+  "bg": "slate",
+  "bg_color": "#0F1115",
+  "widgets": [
+    {"id":"w_cpu_title","type":"label","x":60,"y":6,"w":50,"h":18,"text":"CPU","font":16,"align":"center","color":"#00A0FF"},
+    {"id":"w_gpu_title","type":"label","x":210,"y":6,"w":50,"h":18,"text":"GPU","font":16,"align":"center","color":"#00A0FF"},
+    {"id":"w_fps","type":"label","x":122,"y":12,"w":76,"h":20,"sensor":"fps","fmt":"{} FPS","font":16,"align":"center","color":"#FF0000"},
+    {"id":"w_cpu_temp","type":"label","x":4,"y":6,"w":54,"h":20,"sensor":"cpu_temp","fmt":"{:.1}°C","font":14,"align":"left","color":"#FFFFFF","thresholds":[{"gt":75,"color":"#FF0000"},{"gt":65,"color":"#FFFF00"}]},
+    {"id":"w_gpu_temp","type":"label","x":262,"y":6,"w":54,"h":20,"sensor":"gpu_temp","fmt":"{:.1}°C","font":14,"align":"right","color":"#FFFFFF","thresholds":[{"gt":70,"color":"#FF0000"},{"gt":60,"color":"#FFFF00"}]},
+    {"id":"w_cpu_bar","type":"bar","x":10,"y":34,"w":10,"h":80,"sensor":"cpu_temp","min":0,"max":100,"vertical":true,"color":"#00FFFF","track":"#333A45","thresholds":[{"gt":75,"color":"#FF0000"},{"gt":65,"color":"#FFFF00"}]},
+    {"id":"w_gpu_bar","type":"bar","x":300,"y":34,"w":10,"h":80,"sensor":"gpu_temp","min":0,"max":100,"vertical":true,"color":"#00FFFF","track":"#333A45","thresholds":[{"gt":70,"color":"#FF0000"},{"gt":60,"color":"#FFFF00"}]},
+    {"id":"w_cpu_arc","type":"arc","x":38,"y":28,"w":84,"h":84,"sensor":"cpu_percent","min":0,"max":100,"width":10,"color":"#00A0FF","track":"#515151"},
+    {"id":"w_gpu_arc","type":"arc","x":198,"y":28,"w":84,"h":84,"sensor":"gpu_percent","min":0,"max":100,"width":10,"color":"#00A0FF","track":"#515151"},
+    {"id":"w_cpu_pct","type":"label","x":48,"y":60,"w":64,"h":22,"sensor":"cpu_percent","fmt":"{}%","font":16,"align":"center","color":"#00A0FF"},
+    {"id":"w_gpu_pct","type":"label","x":208,"y":60,"w":64,"h":22,"sensor":"gpu_percent","fmt":"{}%","font":16,"align":"center","color":"#00A0FF"},
+    {"id":"w_cpu_w","type":"label","x":40,"y":116,"w":80,"h":20,"sensor":"cpu_watt","fmt":"{} W","font":16,"align":"center","color":"#00A0FF"},
+    {"id":"w_gpu_w","type":"label","x":200,"y":116,"w":80,"h":20,"sensor":"gpu_watt","fmt":"{} W","font":16,"align":"center","color":"#00A0FF"},
+    {"id":"w_slot1","type":"label","x":12,"y":138,"w":140,"h":20,"sensor":"slot1","fmt":"{}","font":14,"align":"left","color":"#FF9200"},
+    {"id":"w_slot2","type":"label","x":168,"y":138,"w":140,"h":20,"sensor":"slot2","fmt":"{}","font":14,"align":"right","color":"#FF9200"},
+    {"id":"w_slot3","type":"label","x":12,"y":160,"w":148,"h":20,"sensor":"slot3","fmt":"{}","font":14,"align":"left","color":"#00FF86"},
+    {"id":"w_slot4","type":"label","x":164,"y":160,"w":144,"h":20,"sensor":"slot4","fmt":"{}","font":14,"align":"right","color":"#FF4444"},
+    {"id":"w_slot5","type":"label","x":12,"y":182,"w":148,"h":20,"sensor":"slot5","fmt":"{}","font":14,"align":"left","color":"#00FF86"},
+    {"id":"w_slot6","type":"label","x":12,"y":204,"w":148,"h":20,"sensor":"slot6","fmt":"{}","font":14,"align":"left","color":"#FF9200"},
+    {"id":"w_clock","type":"clock","x":176,"y":184,"w":132,"h":40,"font":36,"align":"right","color":"#38BDF8"}
+  ]
+})JSON";
+} // namespace
+
+bool StorageManager::init() {
+    ready_ = LittleFS.begin(true);
+    return ready_;
+}
+
+bool StorageManager::atomic_write_json(const char* path, const char* tmp_path, const JsonDocument& doc) {
+    if (!ready_) return false;
+    File f = LittleFS.open(tmp_path, FILE_WRITE);
+    if (!f) return false;
+    size_t written = serializeJson(doc, f);
+    f.close();
+    if (written == 0) {
+        LittleFS.remove(tmp_path);
+        return false;
+    }
+    if (LittleFS.exists(path)) {
+        LittleFS.remove(path);
+    }
+    return LittleFS.rename(tmp_path, path);
+}
+
+bool StorageManager::load_config(RuntimeConfig& cfg) {
+    if (!ready_ || !LittleFS.exists(CONFIG_PATH)) return false;
+    File f = LittleFS.open(CONFIG_PATH, FILE_READ);
+    if (!f) return false;
+    JsonDocument doc;
+    DeserializationError err = deserializeJson(doc, f);
+    f.close();
+    if (err) return false;
+
+    cfg.dim_sec = doc["dim_sec"] | cfg.dim_sec;
+    cfg.off_sec = doc["off_sec"] | cfg.off_sec;
+    cfg.bri = doc["bri"] | cfg.bri;
+    cfg.dim_bri = doc["dim_bri"] | cfg.dim_bri;
+    cfg.sd_sec = doc["sd_sec"] | cfg.sd_sec;
+    cfg.tx_min = doc["tx_min"] | cfg.tx_min;
+    cfg.tx_max = doc["tx_max"] | cfg.tx_max;
+    cfg.ty_min = doc["ty_min"] | cfg.ty_min;
+    cfg.ty_max = doc["ty_max"] | cfg.ty_max;
+    return true;
+}
+
+bool StorageManager::save_config(const RuntimeConfig& cfg) {
+    JsonDocument doc;
+    doc["dim_sec"] = cfg.dim_sec;
+    doc["off_sec"] = cfg.off_sec;
+    doc["bri"] = cfg.bri;
+    doc["dim_bri"] = cfg.dim_bri;
+    doc["sd_sec"] = cfg.sd_sec;
+    doc["tx_min"] = cfg.tx_min;
+    doc["tx_max"] = cfg.tx_max;
+    doc["ty_min"] = cfg.ty_min;
+    doc["ty_max"] = cfg.ty_max;
+    return atomic_write_json(CONFIG_PATH, CONFIG_TMP, doc);
+}
+
+bool StorageManager::load_layout(JsonDocument& doc) {
+    if (ready_ && LittleFS.exists(LAYOUT_PATH)) {
+        File f = LittleFS.open(LAYOUT_PATH, FILE_READ);
+        if (f) {
+            DeserializationError err = deserializeJson(doc, f);
+            f.close();
+            if (!err && doc["widgets"].is<JsonArray>()) {
+                layout_ver_ = doc["ver"] | 1;
+                return true;
+            }
+        }
+    }
+    return seed_default_layout(doc);
+}
+
+bool StorageManager::save_layout(const JsonDocument& doc) {
+    layout_ver_ = doc["ver"] | (layout_ver_ + 1);
+    return atomic_write_json(LAYOUT_PATH, LAYOUT_TMP, doc);
+}
+
+bool StorageManager::seed_default_layout(JsonDocument& doc) {
+    DeserializationError err = deserializeJson(doc, DEFAULT_LAYOUT_JSON);
+    if (err) return false;
+    layout_ver_ = doc["ver"] | 1;
+    if (ready_) {
+        atomic_write_json(LAYOUT_PATH, LAYOUT_TMP, doc);
+    }
+    return true;
+}

@@ -1,0 +1,282 @@
+#include "screen1_main.h"
+#include "../assets/backgrounds.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+uint32_t Screen1Main::parse_hex_color(const char* hex, uint32_t fallback) {
+    if (!hex || hex[0] != '#' || strlen(hex) < 7) return fallback;
+    return static_cast<uint32_t>(strtoul(hex + 1, nullptr, 16));
+}
+
+const lv_font_t* Screen1Main::select_font(int size) {
+    if (size >= 34) return &lv_font_montserrat_36;
+    if (size >= 24) return &lv_font_montserrat_28;
+    if (size >= 18) return &lv_font_montserrat_20;
+    if (size >= 15) return &lv_font_montserrat_16;
+    if (size >= 13) return &lv_font_montserrat_14;
+    return &lv_font_montserrat_12;
+}
+
+lv_text_align_t Screen1Main::select_align(const char* align) {
+    if (!align) return LV_TEXT_ALIGN_LEFT;
+    if (strcmp(align, "center") == 0) return LV_TEXT_ALIGN_CENTER;
+    if (strcmp(align, "right") == 0) return LV_TEXT_ALIGN_RIGHT;
+    return LV_TEXT_ALIGN_LEFT;
+}
+
+lv_obj_t* Screen1Main::init() {
+    screen_ = lv_obj_create(nullptr);
+    lv_obj_set_scrollable(screen_, false);
+    lv_obj_set_style_pad_all(screen_, 0, 0);
+    lv_obj_set_style_border_width(screen_, 0, 0);
+    lv_obj_set_style_bg_color(screen_, lv_color_hex(0x0F1115), 0);
+    lv_obj_set_style_bg_opa(screen_, LV_OPA_COVER, 0);
+
+    bg_img_ = lv_image_create(screen_);
+    lv_obj_set_pos(bg_img_, 0, 0);
+    lv_obj_set_size(bg_img_, SCREEN_W, SCREEN_H);
+    lv_obj_set_hidden(bg_img_, true);
+    return screen_;
+}
+
+void Screen1Main::clear_widgets() {
+    for (uint8_t i = 0; i < binding_count_; ++i) {
+        if (bindings_[i].obj) {
+            lv_obj_delete(bindings_[i].obj);
+            bindings_[i].obj = nullptr;
+            bindings_[i].series = nullptr;
+        }
+    }
+    binding_count_ = 0;
+}
+
+bool Screen1Main::apply_layout(const JsonDocument& layout_doc) {
+    if (!screen_) return false;
+    JsonArrayConst widgets = layout_doc["widgets"].as<JsonArrayConst>();
+    if (widgets.isNull()) return false;
+
+    clear_widgets();
+
+    // Background preset or solid color
+    const char* bg = layout_doc["bg"] | "slate";
+    uint32_t bg_col = parse_hex_color(layout_doc["bg_color"] | "#0F1115", 0x0F1115);
+    lv_obj_set_style_bg_color(screen_, lv_color_hex(bg_col), 0);
+
+    if (strcmp(bg, "slate") == 0) {
+        lv_image_set_src(bg_img_, &bg_slate);
+        lv_obj_set_hidden(bg_img_, false);
+    } else if (strcmp(bg, "obsidian_gold") == 0) {
+        lv_image_set_src(bg_img_, &bg_obsidian_gold);
+        lv_obj_set_hidden(bg_img_, false);
+    } else {
+        lv_obj_set_hidden(bg_img_, true);
+    }
+    lv_obj_move_background(bg_img_);
+
+    for (JsonObjectConst w : widgets) {
+        if (binding_count_ >= MAX_S1_WIDGETS) break;
+
+        WidgetBinding& b = bindings_[binding_count_];
+        memset(&b, 0, sizeof(b));
+
+        const char* type_str = w["type"] | "label";
+        int32_t x = w["x"] | 0;
+        int32_t y = w["y"] | 0;
+        int32_t width = w["w"] | 60;
+        int32_t height = w["h"] | 20;
+        b.base_color = parse_hex_color(w["color"] | "#FFFFFF", 0xFFFFFF);
+        uint32_t track_col = parse_hex_color(w["track"] | "#515151", 0x515151);
+
+        strlcpy(b.sensor, w["sensor"] | "", sizeof(b.sensor));
+        strlcpy(b.fmt, w["fmt"] | "{}", sizeof(b.fmt));
+        strlcpy(b.static_text, w["text"] | "", sizeof(b.static_text));
+
+        JsonArrayConst th_arr = w["thresholds"].as<JsonArrayConst>();
+        if (!th_arr.isNull()) {
+            for (JsonObjectConst th : th_arr) {
+                if (b.thresh_count >= 3) break;
+                b.thresholds[b.thresh_count].gt = th["gt"] | 0.0f;
+                b.thresholds[b.thresh_count].color = parse_hex_color(th["color"] | "#FFFFFF", 0xFFFFFF);
+                b.thresh_count++;
+            }
+        }
+
+        if (strcmp(type_str, "panel") == 0) {
+            b.kind = WidgetKind::PANEL;
+            b.obj = lv_obj_create(screen_);
+            lv_obj_set_scrollable(b.obj, false);
+            lv_obj_set_pos(b.obj, x, y);
+            lv_obj_set_size(b.obj, width, height);
+            lv_obj_set_style_bg_color(b.obj, lv_color_hex(b.base_color), 0);
+            lv_obj_set_style_bg_opa(b.obj, static_cast<lv_opa_t>(w["opa"] | 180), 0);
+            lv_obj_set_style_border_color(b.obj, lv_color_hex(track_col), 0);
+            lv_obj_set_style_border_width(b.obj, w["border"] | 1, 0);
+            lv_obj_set_style_radius(b.obj, w["radius"] | 8, 0);
+            lv_obj_set_style_pad_all(b.obj, 0, 0);
+        } else if (strcmp(type_str, "arc") == 0) {
+            b.kind = WidgetKind::ARC;
+            b.obj = lv_arc_create(screen_);
+            lv_obj_set_clickable(b.obj, false);
+            lv_obj_set_pos(b.obj, x, y);
+            lv_obj_set_size(b.obj, width, height);
+            lv_arc_set_range(b.obj, w["min"] | 0, w["max"] | 100);
+            lv_arc_set_value(b.obj, 0);
+            lv_arc_set_bg_angles(b.obj, 135, 45);
+            int32_t arc_w = w["width"] | 10;
+            lv_obj_set_style_arc_width(b.obj, arc_w, LV_PART_MAIN);
+            lv_obj_set_style_arc_color(b.obj, lv_color_hex(track_col), LV_PART_MAIN);
+            lv_obj_set_style_arc_rounded(b.obj, true, LV_PART_MAIN);
+            lv_obj_set_style_arc_width(b.obj, arc_w, LV_PART_INDICATOR);
+            lv_obj_set_style_arc_color(b.obj, lv_color_hex(b.base_color), LV_PART_INDICATOR);
+            lv_obj_set_style_arc_rounded(b.obj, true, LV_PART_INDICATOR);
+            lv_obj_set_style_opa(b.obj, LV_OPA_TRANSP, LV_PART_KNOB);
+        } else if (strcmp(type_str, "bar") == 0) {
+            b.kind = WidgetKind::BAR;
+            b.obj = lv_bar_create(screen_);
+            lv_obj_set_clickable(b.obj, false);
+            lv_obj_set_pos(b.obj, x, y);
+            lv_obj_set_size(b.obj, width, height);
+            lv_bar_set_range(b.obj, w["min"] | 0, w["max"] | 100);
+            lv_bar_set_value(b.obj, 0, LV_ANIM_OFF);
+            lv_obj_set_style_bg_color(b.obj, lv_color_hex(track_col), LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(b.obj, LV_OPA_COVER, LV_PART_MAIN);
+            lv_obj_set_style_bg_color(b.obj, lv_color_hex(b.base_color), LV_PART_INDICATOR);
+            lv_obj_set_style_radius(b.obj, 4, LV_PART_MAIN);
+            lv_obj_set_style_radius(b.obj, 4, LV_PART_INDICATOR);
+        } else if (strcmp(type_str, "sparkline") == 0) {
+            b.kind = WidgetKind::SPARKLINE;
+            b.obj = lv_chart_create(screen_);
+            lv_obj_set_clickable(b.obj, false);
+            lv_obj_set_pos(b.obj, x, y);
+            lv_obj_set_size(b.obj, width, height);
+            lv_chart_set_type(b.obj, LV_CHART_TYPE_LINE);
+            lv_chart_set_point_count(b.obj, 30);
+            lv_chart_set_range(b.obj, LV_CHART_AXIS_PRIMARY_Y, w["min"] | 0, w["max"] | 100);
+            lv_chart_set_update_mode(b.obj, LV_CHART_UPDATE_MODE_SHIFT);
+            lv_chart_set_div_line_count(b.obj, 0, 0);
+            lv_obj_set_style_bg_opa(b.obj, LV_OPA_TRANSP, LV_PART_MAIN);
+            lv_obj_set_style_border_width(b.obj, 0, LV_PART_MAIN);
+            lv_obj_set_style_pad_all(b.obj, 0, LV_PART_MAIN);
+            lv_obj_set_style_size(b.obj, 0, 0, LV_PART_INDICATOR);
+            lv_obj_set_style_line_width(b.obj, 2, LV_PART_ITEMS);
+            b.series = lv_chart_add_series(b.obj, lv_color_hex(b.base_color), LV_CHART_AXIS_PRIMARY_Y);
+        } else if (strcmp(type_str, "clock") == 0) {
+            b.kind = WidgetKind::CLOCK;
+            b.obj = lv_label_create(screen_);
+            lv_obj_set_pos(b.obj, x, y);
+            lv_obj_set_size(b.obj, width, height);
+            lv_label_set_text(b.obj, "--:--");
+            lv_obj_set_style_text_font(b.obj, select_font(w["font"] | 36), 0);
+            lv_obj_set_style_text_color(b.obj, lv_color_hex(b.base_color), 0);
+            lv_obj_set_style_text_align(b.obj, select_align(w["align"] | "right"), 0);
+        } else {
+            b.kind = WidgetKind::LABEL;
+            b.obj = lv_label_create(screen_);
+            lv_obj_set_pos(b.obj, x, y);
+            lv_obj_set_size(b.obj, width, height);
+            lv_label_set_long_mode(b.obj, LV_LABEL_LONG_CLIP);
+            lv_label_set_text(b.obj, b.static_text[0] ? b.static_text : "--");
+            lv_obj_set_style_text_font(b.obj, select_font(w["font"] | 14), 0);
+            lv_obj_set_style_text_color(b.obj, lv_color_hex(b.base_color), 0);
+            lv_obj_set_style_text_align(b.obj, select_align(w["align"] | "left"), 0);
+        }
+
+        binding_count_++;
+    }
+
+    last_hour_ = 255;
+    last_min_ = 255;
+    return true;
+}
+
+uint32_t Screen1Main::resolve_threshold_color(const WidgetBinding& b, float val) const {
+    uint32_t col = b.base_color;
+    float best_gt = -1e9f;
+    for (uint8_t i = 0; i < b.thresh_count; ++i) {
+        if (val > b.thresholds[i].gt && b.thresholds[i].gt >= best_gt) {
+            best_gt = b.thresholds[i].gt;
+            col = b.thresholds[i].color;
+        }
+    }
+    return col;
+}
+
+void Screen1Main::format_value(const char* fmt, JsonVariantConst val, char* out, size_t out_len) {
+    if (val.is<const char*>()) {
+        const char* s = val.as<const char*>();
+        const char* ph = strstr(fmt, "{}");
+        if (ph) {
+            size_t prefix_len = static_cast<size_t>(ph - fmt);
+            snprintf(out, out_len, "%.*s%s%s", static_cast<int>(prefix_len), fmt, s, ph + 2);
+        } else {
+            strlcpy(out, s, out_len);
+        }
+        return;
+    }
+
+    float f = val.as<float>();
+    const char* ph1 = strstr(fmt, "{:.1}");
+    if (ph1) {
+        size_t prefix_len = static_cast<size_t>(ph1 - fmt);
+        snprintf(out, out_len, "%.*s%.1f%s", static_cast<int>(prefix_len), fmt, f, ph1 + 5);
+        return;
+    }
+    const char* ph0 = strstr(fmt, "{}");
+    if (ph0) {
+        size_t prefix_len = static_cast<size_t>(ph0 - fmt);
+        snprintf(out, out_len, "%.*s%d%s", static_cast<int>(prefix_len), fmt, static_cast<int>(f + (f >= 0 ? 0.5f : -0.5f)), ph0 + 2);
+        return;
+    }
+    strlcpy(out, fmt, out_len);
+}
+
+void Screen1Main::update_telemetry(JsonObjectConst s1_data) {
+    for (uint8_t i = 0; i < binding_count_; ++i) {
+        WidgetBinding& b = bindings_[i];
+        if (!b.obj || !b.sensor[0]) continue;
+        JsonVariantConst val = s1_data[b.sensor];
+        if (val.isNull()) continue;
+
+        float fval = val.is<const char*>() ? atof(val.as<const char*>()) : val.as<float>();
+        uint32_t col = resolve_threshold_color(b, fval);
+
+        switch (b.kind) {
+            case WidgetKind::LABEL: {
+                char buf[48];
+                format_value(b.fmt, val, buf, sizeof(buf));
+                lv_label_set_text(b.obj, buf);
+                lv_obj_set_style_text_color(b.obj, lv_color_hex(col), 0);
+                break;
+            }
+            case WidgetKind::ARC:
+                lv_arc_set_value(b.obj, static_cast<int32_t>(fval));
+                lv_obj_set_style_arc_color(b.obj, lv_color_hex(col), LV_PART_INDICATOR);
+                break;
+            case WidgetKind::BAR:
+                lv_bar_set_value(b.obj, static_cast<int32_t>(fval), LV_ANIM_OFF);
+                lv_obj_set_style_bg_color(b.obj, lv_color_hex(col), LV_PART_INDICATOR);
+                break;
+            case WidgetKind::SPARKLINE:
+                if (b.series) {
+                    lv_chart_set_next_value(b.obj, b.series, static_cast<int32_t>(fval));
+                }
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+void Screen1Main::update_clock(uint8_t hour, uint8_t minute) {
+    if (hour == last_hour_ && minute == last_min_) return;
+    last_hour_ = hour;
+    last_min_ = minute;
+    char buf[8];
+    snprintf(buf, sizeof(buf), "%02u:%02u", hour, minute);
+    for (uint8_t i = 0; i < binding_count_; ++i) {
+        if (bindings_[i].kind == WidgetKind::CLOCK && bindings_[i].obj) {
+            lv_label_set_text(bindings_[i].obj, buf);
+        }
+    }
+}
