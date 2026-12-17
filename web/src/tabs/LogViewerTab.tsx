@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../api';
 import type { SdFileEntry } from '../types';
 
@@ -96,7 +96,10 @@ export function LogViewerTab() {
   const [showAllRows, setShowAllRows] = useState(false);
   const [loadingList, setLoadingList] = useState(false);
   const [loadingContent, setLoadingContent] = useState(false);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
 
   const filterFiles = (all: SdFileEntry[], kind: LogKind): SdFileEntry[] => {
     if (kind === 'telemetry') {
@@ -128,32 +131,53 @@ export function LogViewerTab() {
 
   const selectKind = async (kind: LogKind) => {
     setLogKind(kind);
+    setHasLoaded(false);
     setTelemRows([]);
     setEventRows([]);
     setShowAllRows(false);
     await refreshList(kind);
   };
 
-  const loadSelectedFile = async () => {
-    if (!logKind || !selectedFile) return;
-    setLoadingContent(true);
-    setErr(null);
-    setShowAllRows(false);
+  const fetchLogContent = async (kind: LogKind, file: string, silent: boolean) => {
+    if (!file || inFlightRef.current) return;
+    inFlightRef.current = true;
+    if (!silent) {
+      setLoadingContent(true);
+      setErr(null);
+      setShowAllRows(false);
+    }
     try {
-      const text = await api.sdReadText(selectedFile);
-      if (logKind === 'telemetry') {
+      const text = await api.sdReadText(file);
+      if (kind === 'telemetry') {
         setTelemRows(parseTelemetryCsv(text));
         setEventRows([]);
       } else {
         setEventRows(parseEventsLog(text));
         setTelemRows([]);
       }
+      setErr(null);
+      setHasLoaded(true);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Failed to load log file');
     } finally {
-      setLoadingContent(false);
+      inFlightRef.current = false;
+      if (!silent) setLoadingContent(false);
     }
   };
+
+  const loadSelectedFile = async () => {
+    if (!logKind || !selectedFile) return;
+    await fetchLogContent(logKind, selectedFile, false);
+  };
+
+  useEffect(() => {
+    if (!autoRefresh || !hasLoaded || !logKind || !selectedFile) return;
+    const timer = window.setInterval(() => {
+      if (document.hidden || inFlightRef.current) return;
+      void fetchLogContent(logKind, selectedFile, true);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [autoRefresh, hasLoaded, logKind, selectedFile]);
 
   const visibleFiles = logKind ? filterFiles(files, logKind) : [];
   const totalCount = logKind === 'telemetry' ? telemRows.length : eventRows.length;
@@ -170,14 +194,14 @@ export function LogViewerTab() {
             class={`btn ${logKind === 'telemetry' ? 'primary' : ''}`}
             onClick={() => selectKind('telemetry')}
           >
-            Telemetry (log_*.csv)
+            Telemetry
           </button>
           <button
             type="button"
             class={`btn ${logKind === 'events' ? 'primary' : ''}`}
             onClick={() => selectKind('events')}
           >
-            Events (events.log)
+            Events
           </button>
         </div>
       </div>
@@ -191,7 +215,13 @@ export function LogViewerTab() {
           <div class="row">
             <select
               value={selectedFile}
-              onChange={(e) => setSelectedFile((e.target as HTMLSelectElement).value)}
+              onChange={(e) => {
+                setSelectedFile((e.target as HTMLSelectElement).value);
+                setHasLoaded(false);
+                setTelemRows([]);
+                setEventRows([]);
+                setShowAllRows(false);
+              }}
               style={{ minWidth: '240px' }}
               disabled={loadingList || visibleFiles.length === 0}
             >
@@ -221,6 +251,14 @@ export function LogViewerTab() {
             >
               {loadingContent ? 'Downloading...' : 'Load / Refresh'}
             </button>
+            <label class="row" style={{ fontSize: '12.5px', color: 'var(--muted)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={autoRefresh}
+                onChange={(e) => setAutoRefresh((e.target as HTMLInputElement).checked)}
+              />
+              Auto-refresh (5s)
+            </label>
             {totalCount > 0 && (
               <span class="pill">
                 {totalCount} {logKind === 'telemetry' ? 'samples' : 'events'}

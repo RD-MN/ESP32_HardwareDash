@@ -31,7 +31,7 @@ Name: "{group}\{cm:UninstallProgram,ESP32 Hardware Monitor}"; Filename: "{uninst
 Name: "{autodesktop}\ESP32 Hardware Monitor"; Filename: "{app}\esp32-hwm-host.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\esp32-hwm-host.exe"; Description: "{cm:LaunchProgram,ESP32 Hardware Monitor}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\esp32-hwm-host.exe"; Description: "{cm:LaunchProgram,ESP32 Hardware Monitor}"; Flags: nowait postinstall skipifsilent runascurrentuser
 
 [UninstallRun]
 Filename: "{sys}\schtasks.exe"; Parameters: "/delete /tn ""ESP32HWM_V2_AutoStart"" /f"; Flags: runhidden; RunOnceId: "RemoveAutoStartTask"
