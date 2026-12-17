@@ -5,11 +5,9 @@
 #include <stdint.h>
 
 /**
- * CRC8-MAXIM (poly 0x31, reflected 0x8C, init 0x00, xorout 0x00).
- * Test vector: "123456789" -> 0xA1.
+ * Incremental CRC8-MAXIM (poly 0x31, reflected 0x8C, init 0x00, xorout 0x00).
  */
-inline uint8_t crc8_maxim(const uint8_t* data, size_t len) {
-    uint8_t crc = 0x00;
+inline uint8_t crc8_maxim_update(uint8_t crc, const uint8_t* data, size_t len) {
     for (size_t i = 0; i < len; ++i) {
         crc ^= data[i];
         for (uint8_t b = 0; b < 8; ++b) {
@@ -21,6 +19,13 @@ inline uint8_t crc8_maxim(const uint8_t* data, size_t len) {
         }
     }
     return crc;
+}
+
+/**
+ * Test vector: "123456789" -> 0xA1.
+ */
+inline uint8_t crc8_maxim(const uint8_t* data, size_t len) {
+    return crc8_maxim_update(0x00, data, len);
 }
 
 #endif // CRC8_H

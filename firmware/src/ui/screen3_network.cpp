@@ -49,25 +49,33 @@ void Screen3Network::build_card(NetCard& c, int32_t y, const char* title, uint32
     // Large numeric readout + unit on left
     c.val_lbl = lv_label_create(c.card);
     lv_label_set_text(c.val_lbl, "0.0");
-    lv_obj_set_pos(c.val_lbl, 10, 34);
+    lv_obj_set_pos(c.val_lbl, 10, 30);
     lv_obj_set_width(c.val_lbl, 80);
     lv_obj_set_style_text_font(c.val_lbl, &lv_font_montserrat_28, 0);
     lv_obj_set_style_text_color(c.val_lbl, lv_color_hex(0xF9FAFB), 0);
 
     c.unit_lbl = lv_label_create(c.card);
     lv_label_set_text(c.unit_lbl, "Mbps");
-    lv_obj_set_pos(c.unit_lbl, 90, 46);
+    lv_obj_set_pos(c.unit_lbl, 90, 42);
     lv_obj_set_style_text_font(c.unit_lbl, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(c.unit_lbl, lv_color_hex(0x9CA3AF), 0);
 
-    // Secondary muted stats (Peak + NIC name)
-    c.sub_lbl = lv_label_create(c.card);
-    lv_label_set_text(c.sub_lbl, "Peak 0.0  --");
-    lv_obj_set_pos(c.sub_lbl, 10, 78);
-    lv_obj_set_width(c.sub_lbl, 120);
-    lv_label_set_long_mode(c.sub_lbl, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(c.sub_lbl, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(c.sub_lbl, lv_color_hex(0x9CA3AF), 0);
+    // Secondary muted stats (Peak + NIC name on separate non-clipping lines)
+    c.pk_lbl = lv_label_create(c.card);
+    lv_label_set_text(c.pk_lbl, "Pk 0.0 Mbps");
+    lv_obj_set_pos(c.pk_lbl, 10, 68);
+    lv_obj_set_size(c.pk_lbl, 120, 15);
+    lv_label_set_long_mode(c.pk_lbl, LV_LABEL_LONG_CLIP);
+    lv_obj_set_style_text_font(c.pk_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(c.pk_lbl, lv_color_hex(0x9CA3AF), 0);
+
+    c.nic_lbl = lv_label_create(c.card);
+    lv_label_set_text(c.nic_lbl, "--");
+    lv_obj_set_pos(c.nic_lbl, 10, 84);
+    lv_obj_set_size(c.nic_lbl, 120, 15);
+    lv_label_set_long_mode(c.nic_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(c.nic_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(c.nic_lbl, lv_color_hex(0x6B7280), 0);
 
     // Right side: top scale label + subtle rule + smooth line chart
     c.cap_lbl = lv_label_create(c.card);
@@ -159,10 +167,11 @@ void Screen3Network::push_sample(NetCard& c, uint32_t bps, uint32_t peak_bps, co
     lv_label_set_text(c.val_lbl, num);
     lv_label_set_text(c.unit_lbl, unit);
 
-    char pk_num[16], pk_unit[12], sub[48];
+    char pk_num[16], pk_unit[12], pk_buf[32];
     format_rate(peak_bps, unit_pref, pk_num, sizeof(pk_num), pk_unit, sizeof(pk_unit));
-    snprintf(sub, sizeof(sub), "Pk %s%s %s", pk_num, pk_unit, nic ? nic : "");
-    lv_label_set_text(c.sub_lbl, sub);
+    snprintf(pk_buf, sizeof(pk_buf), "Pk %s %s", pk_num, pk_unit);
+    lv_label_set_text(c.pk_lbl, pk_buf);
+    lv_label_set_text(c.nic_lbl, nic ? nic : "--");
 
     char cap_buf[20];
     if (unit_pref && strcmp(unit_pref, "MB/s") == 0) {

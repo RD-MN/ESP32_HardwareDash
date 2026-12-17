@@ -380,7 +380,7 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<AppState>) {
                                 }
                                 WsInbound::LayoutPreview { layout } => {
                                     if validate_layout(&layout).is_ok() {
-                                        let _ = state.serial_tx.send(SerialCommand::PushLayout(layout)).await;
+                                        let _ = state.serial_tx.send(SerialCommand::PreviewLayout(layout)).await;
                                     }
                                 }
                                 _ => {}

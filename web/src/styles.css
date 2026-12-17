@@ -122,6 +122,7 @@ body {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 16px;
+  min-width: 0;
 }
 
 .card-title {
@@ -170,6 +171,8 @@ input, select {
   padding: 6px 9px;
   font-size: 13px;
   font-family: inherit;
+  min-width: 0;
+  max-width: 100%;
 }
 
 input:focus, select:focus {
@@ -206,7 +209,7 @@ input:focus, select:focus {
 
 .editor-grid {
   display: grid;
-  grid-template-columns: auto 340px;
+  grid-template-columns: minmax(0, 1fr) 340px;
   gap: 18px;
   align-items: start;
 }
@@ -222,6 +225,12 @@ input:focus, select:focus {
   flex-direction: column;
   gap: 5px;
   margin-bottom: 10px;
+  min-width: 0;
+}
+
+.field input:not([type='checkbox']):not([type='color']):not([type='range']),
+.field select {
+  width: 100%;
 }
 
 .field label {
@@ -232,7 +241,7 @@ input:focus, select:focus {
 
 .field-2col {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
 }
 

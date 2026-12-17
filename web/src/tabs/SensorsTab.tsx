@@ -9,6 +9,16 @@ interface Props {
   onSaveConfig: (cfg: AppConfig) => Promise<void>;
 }
 
+function hwSortRank(hwType: string): number {
+  if (hwType === 'Cpu') return 0;
+  if (hwType.startsWith('Gpu')) return 1;
+  if (hwType === 'Memory') return 2;
+  if (hwType === 'Motherboard') return 3;
+  if (hwType === 'Network') return 4;
+  if (hwType === 'Storage') return 5;
+  return 6;
+}
+
 export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }: Props) {
   const [tree, setTree] = useState<HardwareNode[]>([]);
   const [search, setSearch] = useState('');
@@ -91,7 +101,9 @@ export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }:
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          {tree.map((node) => {
+          {[...tree]
+            .sort((a, b) => hwSortRank(a.hw_type) - hwSortRank(b.hw_type) || a.hw.localeCompare(b.hw))
+            .map((node) => {
             const sensors = node.sensors.filter(
               (s) =>
                 !q ||

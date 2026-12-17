@@ -15,11 +15,12 @@ use crate::sensor::rtss::read_rtss_fps;
 use crate::sensor::{SensorProvider, SensorSnapshot};
 use crate::serial::{spawn_serial_worker, DeviceStatus, SerialCommand};
 use crate::web::{build_router, AppState, WsEvent};
+use chrono::Local;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
@@ -189,8 +190,16 @@ fn main() {
                                     serde_json::json!(s3.up),
                                 ];
 
+                                let ts = SystemTime::now()
+                                    .duration_since(UNIX_EPOCH)
+                                    .map(|d| d.as_secs())
+                                    .unwrap_or(0);
+                                let tz = Local::now().offset().local_minus_utc();
+
                                 let tick = TickMsg {
                                     t: "tick",
+                                    ts,
+                                    tz,
                                     s1: s1.clone(),
                                     s2: if active_scr == 1 { s2.clone() } else { Vec::new() },
                                     s3: s3.clone(),

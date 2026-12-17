@@ -16,7 +16,8 @@ private:
         lv_obj_t* card = nullptr;
         lv_obj_t* val_lbl = nullptr;
         lv_obj_t* unit_lbl = nullptr;
-        lv_obj_t* sub_lbl = nullptr;
+        lv_obj_t* pk_lbl = nullptr;
+        lv_obj_t* nic_lbl = nullptr;
         lv_obj_t* cap_lbl = nullptr;
         lv_obj_t* chart = nullptr;
         lv_chart_series_t* series = nullptr;

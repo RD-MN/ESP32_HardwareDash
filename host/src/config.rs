@@ -144,7 +144,11 @@ pub fn resolve_config_path() -> PathBuf {
 
 pub fn load_config(path: &Path) -> AppConfig {
     if let Ok(raw) = std::fs::read_to_string(path) {
-        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&raw) {
+        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw) {
+            if cfg.layout.ver < 3 {
+                cfg.layout = default_v1_layout();
+                let _ = save_config(path, &cfg);
+            }
             return cfg;
         }
     }
@@ -199,6 +203,6 @@ mod tests {
         let parsed: AppConfig = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed.baud_rate, 460_800);
         assert_eq!(parsed.pinned_sensors.len(), 12);
-        assert_eq!(parsed.layout.bg, "slate");
+        assert_eq!(parsed.layout.bg, "obsidian_gold");
     }
 }

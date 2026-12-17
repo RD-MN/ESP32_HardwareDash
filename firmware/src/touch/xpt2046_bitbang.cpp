@@ -15,8 +15,10 @@ inline uint16_t median3(uint16_t a, uint16_t b, uint16_t c) {
 inline int16_t map_clamp(int32_t v, int32_t in_min, int32_t in_max, int32_t out_min, int32_t out_max) {
     if (in_max == in_min) return static_cast<int16_t>(out_min);
     int32_t res = (v - in_min) * (out_max - out_min) / (in_max - in_min) + out_min;
-    if (res < out_min) res = out_min;
-    if (res > out_max) res = out_max;
+    int32_t lo = out_min < out_max ? out_min : out_max;
+    int32_t hi = out_min > out_max ? out_min : out_max;
+    if (res < lo) res = lo;
+    if (res > hi) res = hi;
     return static_cast<int16_t>(res);
 }
 } // namespace
@@ -111,9 +113,9 @@ void Xpt2046Touch::indev_read_cb(lv_indev_t* /*indev*/, lv_indev_data_t* data) {
 
     uint16_t rx = 0, ry = 0, rz = 0;
     if (g_touch_instance->read_raw(rx, ry, rz)) {
-        // Landscape rotation 3 on CYD maps raw X/Y directly to 320x240
-        int16_t px = map_clamp(rx, g_touch_instance->cal_.tx_min, g_touch_instance->cal_.tx_max, 0, SCREEN_W - 1);
-        int16_t py = map_clamp(ry, g_touch_instance->cal_.ty_min, g_touch_instance->cal_.ty_max, 0, SCREEN_H - 1);
+        // On CYD (rotation=3), XPT2046 raw Y (0x91) maps inverted to 320px X and raw X (0xD1) maps to 240px Y
+        int16_t px = map_clamp(ry, g_touch_instance->cal_.tx_min, g_touch_instance->cal_.tx_max, SCREEN_W - 1, 0);
+        int16_t py = map_clamp(rx, g_touch_instance->cal_.ty_min, g_touch_instance->cal_.ty_max, 0, SCREEN_H - 1);
 
         if (!g_touch_instance->pressing_) {
             g_touch_instance->pressing_ = true;

@@ -13,7 +13,7 @@ interface Props {
   onResetLayout: () => Promise<void>;
 }
 
-const FONT_SIZES: FontSize[] = [12, 14, 16, 20, 28, 36];
+const FONT_SIZES: FontSize[] = [12, 14, 16, 18, 20, 22, 28, 36];
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -39,12 +39,18 @@ export function EditorTab({
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const debounceRef = useRef<number | null>(null);
+  const lastVerRef = useRef<number>(layout.ver);
 
   useEffect(() => {
-    setDraft(layout);
+    // Only reset draft when layout version changes externally (e.g. Reset Default), not on local previews
+    if (layout.ver !== lastVerRef.current) {
+      lastVerRef.current = layout.ver;
+      setDraft(layout);
+    }
   }, [layout]);
 
   const pushDraft = (next: Layout) => {
+    lastVerRef.current = next.ver;
     setDraft(next);
     if (debounceRef.current !== null) clearTimeout(debounceRef.current);
     debounceRef.current = window.setTimeout(() => onLivePreview(next), 150);
@@ -136,7 +142,9 @@ export function EditorTab({
     setStatusMsg(null);
     try {
       const saved = { ...draft, ver: draft.ver + 1 };
+      lastVerRef.current = saved.ver;
       await onSaveLayout(saved);
+      setDraft(saved);
       setStatusMsg('Saved to ESP32 flash');
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Save failed');

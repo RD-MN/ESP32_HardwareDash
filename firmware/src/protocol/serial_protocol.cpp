@@ -54,18 +54,23 @@ void SerialProtocol::poll(uint32_t now_ms) {
 bool SerialProtocol::verify_frame_crc(const char* raw, size_t len, JsonDocument& doc) {
     if (!doc["crc"].is<uint8_t>()) return true;
     uint8_t expected = doc["crc"].as<uint8_t>();
+    if (!raw || len < 10) return false;
 
-    // Compute CRC8 over canonical payload with "crc" removed
-    JsonDocument stripped = doc;
-    stripped.remove("crc");
-    char buf[SERIAL_LINE_MAX];
-    size_t n = serializeJson(stripped, buf, sizeof(buf));
-    if (n == 0 || n >= sizeof(buf)) {
-        (void)raw;
-        (void)len;
-        return false;
+    // Host appends ,"crc":<u8>} right before closing brace; hash raw prefix + '}' with 0 stack allocation
+    const char* needle = ",\"crc\":";
+    const char* found = nullptr;
+    for (size_t i = len; i >= 8; --i) {
+        if (memcmp(raw + i - 7, needle, 7) == 0) {
+            found = raw + i - 7;
+            break;
+        }
     }
-    return crc8_maxim(reinterpret_cast<const uint8_t*>(buf), n) == expected;
+    if (!found) return false;
+
+    uint8_t crc = crc8_maxim_update(0x00, reinterpret_cast<const uint8_t*>(raw), static_cast<size_t>(found - raw));
+    const uint8_t close_brace = '}';
+    crc = crc8_maxim_update(crc, &close_brace, 1);
+    return crc == expected;
 }
 
 void SerialProtocol::send_ack(const char* type, uint16_t seq, bool ok, const char* err) {
@@ -109,7 +114,10 @@ void SerialProtocol::handle_line(const char* line, size_t len, uint32_t now_ms) 
     } else if (strcmp(t, "layout_reset") == 0) {
         JsonDocument def_doc;
         if (storage_->seed_default_layout(def_doc)) {
-            ui_->apply_screen1_layout(def_doc);
+            ui_->apply_screen1_layout(def_doc.as<JsonObjectConst>());
+            uint8_t hh = 0, mm = 0;
+            local_hm(now_ms, hh, mm);
+            ui_->update_clock(hh, mm);
             sd_->log_event("INFO", "layout_reset", current_unix_ts(now_ms));
             send_ack("layout_ack", doc["seq"] | 0, true);
         } else {
@@ -154,6 +162,18 @@ void SerialProtocol::handle_hello(JsonDocument& doc, uint32_t now_ms) {
 }
 
 void SerialProtocol::handle_tick(JsonDocument& doc, uint32_t now_ms) {
+    if (base_unix_ts_ == 0 && doc["ts"].is<uint32_t>()) {
+        uint32_t ts = doc["ts"] | 0U;
+        if (ts > 0) {
+            base_unix_ts_ = ts;
+            sync_millis_ = now_ms;
+            tz_offset_sec_ = doc["tz"] | 0;
+            uint8_t hh = 0, mm = 0;
+            local_hm(now_ms, hh, mm);
+            ui_->update_clock(hh, mm);
+        }
+    }
+
     ui_->update_tick(doc.as<JsonObjectConst>());
 
     // Log to SD at configured interval
@@ -198,11 +218,20 @@ void SerialProtocol::handle_layout_set(const char* raw, size_t len, JsonDocument
         return;
     }
 
-    JsonDocument layout_doc;
-    layout_doc.set(layout_obj);
-    ui_->apply_screen1_layout(layout_doc);
-    bool saved = storage_->save_layout(layout_doc);
-    sd_->log_event("INFO", saved ? "layout_saved" : "layout_save_fail", current_unix_ts(millis()));
+    bool save = doc["save"] | true;
+    ui_->apply_screen1_layout(layout_obj);
+    uint8_t hh = 0, mm = 0;
+    uint32_t now_ms = millis();
+    local_hm(now_ms, hh, mm);
+    ui_->update_clock(hh, mm);
+
+    bool saved = true;
+    if (save) {
+        JsonDocument layout_doc;
+        layout_doc.set(layout_obj);
+        saved = storage_->save_layout(layout_doc);
+        sd_->log_event("INFO", saved ? "layout_saved" : "layout_save_fail", current_unix_ts(now_ms));
+    }
     send_ack("layout_ack", seq, saved, saved ? nullptr : "flash_write_err");
 }
 

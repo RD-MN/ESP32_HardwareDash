@@ -44,7 +44,7 @@ def test_default_layout_seed() -> None:
     widgets = layout["widgets"]
     assert 1 <= len(widgets) <= 24
     allowed_types = {"label", "arc", "bar", "sparkline", "clock", "panel"}
-    allowed_fonts = {12, 14, 16, 20, 28, 36}
+    allowed_fonts = {12, 14, 16, 18, 20, 22, 28, 36}
 
     for w in widgets:
         assert w["type"] in allowed_types

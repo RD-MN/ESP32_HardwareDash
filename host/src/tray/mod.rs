@@ -76,7 +76,7 @@ pub fn run_tray_loop(
     shutdown: Arc<AtomicBool>,
 ) {
     let menu = Menu::new();
-    let open_item = MenuItem::new("Open RisalDash Web UI", true, None);
+    let open_item = MenuItem::new("Open ESP32 Web UI", true, None);
     let status_item = MenuItem::new("ESP32: Searching...", false, None);
 
     let rate_sub = Submenu::new("Refresh Rate", true);

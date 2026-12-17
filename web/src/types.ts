@@ -1,6 +1,6 @@
 export type BgPreset = 'none' | 'slate' | 'obsidian_gold';
 export type WidgetType = 'label' | 'arc' | 'bar' | 'sparkline' | 'clock' | 'panel';
-export type FontSize = 12 | 14 | 16 | 20 | 28 | 36;
+export type FontSize = 12 | 14 | 16 | 18 | 20 | 22 | 28 | 36;
 export type TextAlign = 'left' | 'center' | 'right';
 
 export interface Threshold {

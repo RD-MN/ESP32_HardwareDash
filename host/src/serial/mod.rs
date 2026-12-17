@@ -29,6 +29,7 @@ pub struct DeviceStatus {
 pub enum SerialCommand {
     SendTick(String),
     SwitchScreen(u8),
+    PreviewLayout(Layout),
     PushLayout(Layout),
     ResetLayout,
     PushConfig(CfgSetMsg),
@@ -247,6 +248,7 @@ pub fn spawn_serial_worker(
                 if let Ok(line) = frame_with_crc(&LayoutSetMsg {
                     t: "layout_set",
                     seq,
+                    save: true,
                     layout: &layout,
                 }) {
                     let _ = writeln!(port, "{line}");
@@ -258,6 +260,7 @@ pub fn spawn_serial_worker(
             };
             let mut reader = BufReader::new(clone);
             let mut last_rtc_sync = Instant::now();
+            let mut last_tick_json: Option<String> = None;
             let mut line_buf = String::new();
             let mut broken = false;
 
@@ -313,6 +316,7 @@ pub fn spawn_serial_worker(
                         if writeln!(port, "{json}").is_err() || port.flush().is_err() {
                             break;
                         }
+                        last_tick_json = Some(json);
                     }
                     Ok(SerialCommand::SwitchScreen(id)) => {
                         status.blocking_write().active_screen = id;
@@ -325,16 +329,39 @@ pub fn spawn_serial_worker(
                             }
                         }
                     }
-                    Ok(SerialCommand::PushLayout(l)) => {
+                    Ok(SerialCommand::PreviewLayout(l)) => {
                         seq = seq.wrapping_add(1);
                         if let Ok(line) = frame_with_crc(&LayoutSetMsg {
                             t: "layout_set",
                             seq,
+                            save: false,
                             layout: &l,
                         }) {
                             if writeln!(port, "{line}").is_err() {
                                 break;
                             }
+                            if let Some(ref tick) = last_tick_json {
+                                let _ = writeln!(port, "{tick}");
+                            }
+                            let _ = port.flush();
+                        }
+                    }
+                    Ok(SerialCommand::PushLayout(l)) => {
+                        seq = seq.wrapping_add(1);
+                        if let Ok(line) = frame_with_crc(&LayoutSetMsg {
+                            t: "layout_set",
+                            seq,
+                            save: true,
+                            layout: &l,
+                        }) {
+                            if writeln!(port, "{line}").is_err() {
+                                break;
+                            }
+                            if let Some(ref tick) = last_tick_json {
+                                let _ = writeln!(port, "{tick}");
+                            }
+                            let _ = port.flush();
+                            status.blocking_write().layout_ver = l.ver;
                         }
                     }
                     Ok(SerialCommand::ResetLayout) => {
@@ -346,6 +373,10 @@ pub fn spawn_serial_worker(
                             if writeln!(port, "{line}").is_err() {
                                 break;
                             }
+                            if let Some(ref tick) = last_tick_json {
+                                let _ = writeln!(port, "{tick}");
+                            }
+                            let _ = port.flush();
                         }
                     }
                     Ok(SerialCommand::PushConfig(mut c)) => {

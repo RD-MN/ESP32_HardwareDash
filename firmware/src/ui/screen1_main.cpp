@@ -11,8 +11,10 @@ uint32_t Screen1Main::parse_hex_color(const char* hex, uint32_t fallback) {
 
 const lv_font_t* Screen1Main::select_font(int size) {
     if (size >= 34) return &lv_font_montserrat_36;
-    if (size >= 24) return &lv_font_montserrat_28;
-    if (size >= 18) return &lv_font_montserrat_20;
+    if (size >= 25) return &lv_font_montserrat_28;
+    if (size >= 21) return &lv_font_montserrat_22;
+    if (size >= 19) return &lv_font_montserrat_20;
+    if (size >= 17) return &lv_font_montserrat_18;
     if (size >= 15) return &lv_font_montserrat_16;
     if (size >= 13) return &lv_font_montserrat_14;
     return &lv_font_montserrat_12;
@@ -51,16 +53,16 @@ void Screen1Main::clear_widgets() {
     binding_count_ = 0;
 }
 
-bool Screen1Main::apply_layout(const JsonDocument& layout_doc) {
-    if (!screen_) return false;
-    JsonArrayConst widgets = layout_doc["widgets"].as<JsonArrayConst>();
+bool Screen1Main::apply_layout(JsonObjectConst layout_obj) {
+    if (!screen_ || layout_obj.isNull()) return false;
+    JsonArrayConst widgets = layout_obj["widgets"].as<JsonArrayConst>();
     if (widgets.isNull()) return false;
 
     clear_widgets();
 
     // Background preset or solid color
-    const char* bg = layout_doc["bg"] | "slate";
-    uint32_t bg_col = parse_hex_color(layout_doc["bg_color"] | "#0F1115", 0x0F1115);
+    const char* bg = layout_obj["bg"] | "slate";
+    uint32_t bg_col = parse_hex_color(layout_obj["bg_color"] | "#0F1115", 0x0F1115);
     lv_obj_set_style_bg_color(screen_, lv_color_hex(bg_col), 0);
 
     if (strcmp(bg, "slate") == 0) {

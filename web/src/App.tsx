@@ -138,7 +138,7 @@ export function App() {
         <div class="brand">
           <div class="brand-dot" />
           <span>ESP32 Hardware Monitor</span>
-          <span style={{ color: 'var(--muted)', fontSize: '12px', fontWeight: 500 }}>RisalDash v2</span>
+          <span style={{ color: 'var(--muted)', fontSize: '12px', fontWeight: 500 }}>ESP32 Web UI</span>
         </div>
 
         <nav class="nav-tabs">

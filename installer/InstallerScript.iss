@@ -6,6 +6,9 @@ AppPublisher=RD-MN
 DefaultDirName={autopf}\ESP32 Hardware Monitor
 DefaultGroupName=ESP32 Hardware Monitor
 AllowNoIcons=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=yes
 PrivilegesRequired=admin
 OutputDir=..\dist\installer
 OutputBaseFilename=ESP32_Hardware_Monitor_v2_Setup
@@ -29,3 +32,6 @@ Name: "{autodesktop}\ESP32 Hardware Monitor"; Filename: "{app}\esp32-hwm-host.ex
 
 [Run]
 Filename: "{app}\esp32-hwm-host.exe"; Description: "{cm:LaunchProgram,ESP32 Hardware Monitor}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{sys}\schtasks.exe"; Parameters: "/delete /tn ""ESP32HWM_V2_AutoStart"" /f"; Flags: runhidden; RunOnceId: "RemoveAutoStartTask"

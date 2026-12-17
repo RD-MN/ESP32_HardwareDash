@@ -276,26 +276,42 @@ function NetCard({
       <div style={{ position: 'absolute', left: '23px', top: '8px', fontSize: '14px', color: '#E5E7EB' }}>
         {title}
       </div>
-      <div style={{ position: 'absolute', left: '10px', top: '34px', fontSize: '28px', color: '#F9FAFB', lineHeight: 1 }}>
+      <div style={{ position: 'absolute', left: '10px', top: '30px', fontSize: '28px', color: '#F9FAFB', lineHeight: 1 }}>
         {main.num}
       </div>
-      <div style={{ position: 'absolute', left: '90px', top: '46px', fontSize: '12px', color: '#9CA3AF' }}>
+      <div style={{ position: 'absolute', left: '90px', top: '42px', fontSize: '12px', color: '#9CA3AF' }}>
         {main.unit}
       </div>
       <div
         style={{
           position: 'absolute',
           left: '10px',
-          top: '78px',
+          top: '68px',
           width: '120px',
+          height: '15px',
           fontSize: '12px',
           color: '#9CA3AF',
+          whiteSpace: 'nowrap',
+          overflow: 'hidden',
+        }}
+      >
+        Pk {pk.num} {pk.unit}
+      </div>
+      <div
+        style={{
+          position: 'absolute',
+          left: '10px',
+          top: '84px',
+          width: '120px',
+          height: '15px',
+          fontSize: '12px',
+          color: '#6B7280',
           whiteSpace: 'nowrap',
           overflow: 'hidden',
           textOverflow: 'ellipsis',
         }}
       >
-        Pk {pk.num}{pk.unit} {nic}
+        {nic}
       </div>
 
       <div

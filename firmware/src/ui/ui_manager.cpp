@@ -20,7 +20,7 @@ void UiManager::init(const JsonDocument& layout_doc, ScreenChangeCallback on_loc
     screens_[1] = s2_.init();
     screens_[2] = s3_.init();
 
-    s1_.apply_layout(layout_doc);
+    s1_.apply_layout(layout_doc.as<JsonObjectConst>());
     create_page_dots();
     switch_screen(0, false);
 }
@@ -87,8 +87,8 @@ void UiManager::step_screen(int8_t delta) {
     switch_screen(next, true);
 }
 
-bool UiManager::apply_screen1_layout(const JsonDocument& layout_doc) {
-    return s1_.apply_layout(layout_doc);
+bool UiManager::apply_screen1_layout(JsonObjectConst layout_obj) {
+    return s1_.apply_layout(layout_obj);
 }
 
 void UiManager::update_tick(JsonObjectConst tick_doc) {

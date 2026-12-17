@@ -9,7 +9,7 @@
 class Screen1Main {
 public:
     lv_obj_t* init();
-    bool apply_layout(const JsonDocument& layout_doc);
+    bool apply_layout(JsonObjectConst layout_obj);
     void update_telemetry(JsonObjectConst s1_data);
     void update_clock(uint8_t hour, uint8_t minute);
 

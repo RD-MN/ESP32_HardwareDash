@@ -7,32 +7,32 @@ constexpr const char* LAYOUT_TMP = "/layout.tmp";
 constexpr const char* CONFIG_PATH = "/config.json";
 constexpr const char* CONFIG_TMP = "/config.tmp";
 
-// Seed layout matching v1 preview (320x240, clear of 14px bottom page dots)
+// Seed layout (v3: obsidian_gold preset, promoted Screen 1 layout)
 constexpr const char* DEFAULT_LAYOUT_JSON = R"JSON({
-  "ver": 1,
-  "bg": "slate",
+  "ver": 3,
+  "bg": "obsidian_gold",
   "bg_color": "#0F1115",
   "widgets": [
-    {"id":"w_cpu_title","type":"label","x":60,"y":6,"w":50,"h":18,"text":"CPU","font":16,"align":"center","color":"#00A0FF"},
-    {"id":"w_gpu_title","type":"label","x":210,"y":6,"w":50,"h":18,"text":"GPU","font":16,"align":"center","color":"#00A0FF"},
-    {"id":"w_fps","type":"label","x":122,"y":12,"w":76,"h":20,"sensor":"fps","fmt":"{} FPS","font":16,"align":"center","color":"#FF0000"},
-    {"id":"w_cpu_temp","type":"label","x":4,"y":6,"w":54,"h":20,"sensor":"cpu_temp","fmt":"{:.1}°C","font":14,"align":"left","color":"#FFFFFF","thresholds":[{"gt":75,"color":"#FF0000"},{"gt":65,"color":"#FFFF00"}]},
-    {"id":"w_gpu_temp","type":"label","x":262,"y":6,"w":54,"h":20,"sensor":"gpu_temp","fmt":"{:.1}°C","font":14,"align":"right","color":"#FFFFFF","thresholds":[{"gt":70,"color":"#FF0000"},{"gt":60,"color":"#FFFF00"}]},
-    {"id":"w_cpu_bar","type":"bar","x":10,"y":34,"w":10,"h":80,"sensor":"cpu_temp","min":0,"max":100,"vertical":true,"color":"#00FFFF","track":"#333A45","thresholds":[{"gt":75,"color":"#FF0000"},{"gt":65,"color":"#FFFF00"}]},
-    {"id":"w_gpu_bar","type":"bar","x":300,"y":34,"w":10,"h":80,"sensor":"gpu_temp","min":0,"max":100,"vertical":true,"color":"#00FFFF","track":"#333A45","thresholds":[{"gt":70,"color":"#FF0000"},{"gt":60,"color":"#FFFF00"}]},
+    {"id":"w_cpu_title","type":"label","x":58,"y":5,"w":54,"h":20,"text":"CPU","font":18,"align":"center","color":"#00A0FF"},
+    {"id":"w_gpu_title","type":"label","x":206,"y":4,"w":54,"h":20,"text":"GPU","font":18,"align":"center","color":"#00A0FF"},
+    {"id":"w_fps","type":"label","x":120,"y":12,"w":84,"h":22,"sensor":"fps","fmt":"{} FPS","font":20,"align":"center","color":"#ff0000"},
+    {"id":"w_cpu_temp","type":"label","x":1,"y":5,"w":60,"h":20,"sensor":"cpu_temp","fmt":"{:.1}°C","font":18,"align":"left","color":"#FFFFFF","thresholds":[{"gt":75,"color":"#FF0000"},{"gt":65,"color":"#FFFF00"}]},
+    {"id":"w_gpu_temp","type":"label","x":256,"y":5,"w":60,"h":20,"sensor":"gpu_temp","fmt":"{:.1}°C","font":18,"align":"right","color":"#FFFFFF","thresholds":[{"gt":70,"color":"#FF0000"},{"gt":60,"color":"#FFFF00"}]},
+    {"id":"w_cpu_bar","type":"bar","x":12,"y":34,"w":10,"h":80,"sensor":"cpu_temp","min":0,"max":100,"vertical":true,"color":"#00FFFF","track":"#333A45","thresholds":[{"gt":75,"color":"#FF0000"},{"gt":65,"color":"#FFFF00"}]},
+    {"id":"w_gpu_bar","type":"bar","x":298,"y":34,"w":10,"h":80,"sensor":"gpu_temp","min":0,"max":100,"vertical":true,"color":"#00FFFF","track":"#333A45","thresholds":[{"gt":70,"color":"#FF0000"},{"gt":60,"color":"#FFFF00"}]},
     {"id":"w_cpu_arc","type":"arc","x":38,"y":28,"w":84,"h":84,"sensor":"cpu_percent","min":0,"max":100,"width":10,"color":"#00A0FF","track":"#515151"},
     {"id":"w_gpu_arc","type":"arc","x":198,"y":28,"w":84,"h":84,"sensor":"gpu_percent","min":0,"max":100,"width":10,"color":"#00A0FF","track":"#515151"},
-    {"id":"w_cpu_pct","type":"label","x":48,"y":60,"w":64,"h":22,"sensor":"cpu_percent","fmt":"{}%","font":16,"align":"center","color":"#00A0FF"},
-    {"id":"w_gpu_pct","type":"label","x":208,"y":60,"w":64,"h":22,"sensor":"gpu_percent","fmt":"{}%","font":16,"align":"center","color":"#00A0FF"},
-    {"id":"w_cpu_w","type":"label","x":40,"y":116,"w":80,"h":20,"sensor":"cpu_watt","fmt":"{} W","font":16,"align":"center","color":"#00A0FF"},
-    {"id":"w_gpu_w","type":"label","x":200,"y":116,"w":80,"h":20,"sensor":"gpu_watt","fmt":"{} W","font":16,"align":"center","color":"#00A0FF"},
-    {"id":"w_slot1","type":"label","x":12,"y":138,"w":140,"h":20,"sensor":"slot1","fmt":"{}","font":14,"align":"left","color":"#FF9200"},
-    {"id":"w_slot2","type":"label","x":168,"y":138,"w":140,"h":20,"sensor":"slot2","fmt":"{}","font":14,"align":"right","color":"#FF9200"},
-    {"id":"w_slot3","type":"label","x":12,"y":160,"w":148,"h":20,"sensor":"slot3","fmt":"{}","font":14,"align":"left","color":"#00FF86"},
-    {"id":"w_slot4","type":"label","x":164,"y":160,"w":144,"h":20,"sensor":"slot4","fmt":"{}","font":14,"align":"right","color":"#FF4444"},
-    {"id":"w_slot5","type":"label","x":12,"y":182,"w":148,"h":20,"sensor":"slot5","fmt":"{}","font":14,"align":"left","color":"#00FF86"},
-    {"id":"w_slot6","type":"label","x":12,"y":204,"w":148,"h":20,"sensor":"slot6","fmt":"{}","font":14,"align":"left","color":"#FF9200"},
-    {"id":"w_clock","type":"clock","x":176,"y":184,"w":132,"h":40,"font":36,"align":"right","color":"#38BDF8"}
+    {"id":"w_cpu_pct","type":"label","x":46,"y":59,"w":68,"h":22,"sensor":"cpu_percent","fmt":"{}%","font":18,"align":"center","color":"#00A0FF"},
+    {"id":"w_gpu_pct","type":"label","x":206,"y":59,"w":68,"h":22,"sensor":"gpu_percent","fmt":"{}%","font":18,"align":"center","color":"#00A0FF"},
+    {"id":"w_cpu_w","type":"label","x":38,"y":108,"w":84,"h":22,"sensor":"cpu_watt","fmt":"{} W","font":20,"align":"center","color":"#00A0FF"},
+    {"id":"w_gpu_w","type":"label","x":198,"y":108,"w":84,"h":22,"sensor":"gpu_watt","fmt":"{} W","font":20,"align":"center","color":"#00A0FF"},
+    {"id":"w_slot1","type":"label","x":10,"y":138,"w":144,"h":20,"sensor":"slot1","fmt":"{}","font":18,"align":"left","color":"#FF9200"},
+    {"id":"w_slot2","type":"label","x":166,"y":138,"w":144,"h":20,"sensor":"slot2","fmt":"{}","font":18,"align":"right","color":"#FF9200"},
+    {"id":"w_slot3","type":"label","x":10,"y":160,"w":152,"h":20,"sensor":"slot3","fmt":"{}","font":18,"align":"left","color":"#00FF86"},
+    {"id":"w_slot4","type":"label","x":162,"y":160,"w":148,"h":20,"sensor":"slot4","fmt":"{}","font":18,"align":"right","color":"#ff0000"},
+    {"id":"w_slot5","type":"label","x":10,"y":182,"w":152,"h":20,"sensor":"slot5","fmt":"{}","font":18,"align":"left","color":"#00FF86"},
+    {"id":"w_slot6","type":"label","x":10,"y":204,"w":152,"h":20,"sensor":"slot6","fmt":"{}","font":18,"align":"left","color":"#FF9200"},
+    {"id":"w_clock","type":"clock","x":196,"y":182,"w":114,"h":40,"font":36,"align":"right","color":"#0040ff"}
   ]
 })JSON";
 } // namespace
@@ -100,8 +100,11 @@ bool StorageManager::load_layout(JsonDocument& doc) {
             DeserializationError err = deserializeJson(doc, f);
             f.close();
             if (!err && doc["widgets"].is<JsonArray>()) {
-                layout_ver_ = doc["ver"] | 1;
-                return true;
+                uint16_t ver = doc["ver"] | 1;
+                if (ver >= 3) {
+                    layout_ver_ = ver;
+                    return true;
+                }
             }
         }
     }
