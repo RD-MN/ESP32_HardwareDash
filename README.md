@@ -137,7 +137,7 @@ Web UI tabs:
 2. **All Sensors:** Live hardware tree from LibreHardwareMonitor ordered with **CPU** and **GPU** first, search filter, `Copy Key` for Screen 1 bindings, and `Pin S2` to manage Screen 2 rows.
 3. **Screen 1 Editor:** Visual canvas with grid snap (`1/4/8 px`), widget palette (`label`, `arc`, `bar`, `sparkline`, `clock`, `panel`, max 24 widgets), live preview over serial (`150 ms` debounce), baked flash backgrounds (`Slate` or `Obsidian Gold`) or custom hex fill, `Reset Default`, and `Save to ESP32` (persists to host config and ESP32 LittleFS).
 4. **Log Viewer:** Switch between `Telemetry` (`log_*.csv`) and `Events` (`events.log` / `events.prev.log`), parse timestamps/metrics into formatted tables, and poll every **5 seconds** automatically while active.
-5. **Settings & SD Logs:** Configure COM port, baud rate (`460800` / `115200`), poll interval, Screen 3 network adapter/unit, backlight dim/off timeouts and brightness, SD log interval, `Allow LAN` (`0.0.0.0:8787`, restart required) with optional 4–8 digit `LAN PIN`, `Run on Startup`, CSV log download, and `Wipe SD Card`.
+5. **Settings & SD Logs:** Configure COM port, baud rate (`460800` / `115200`), poll interval, Screen 3 network adapter/unit, backlight dim/off timeouts and brightness, SD log interval, `Allow LAN` (`0.0.0.0:8787`, restart required; requires a 4–8 digit `LAN PIN`), `Run on Startup`, CSV log download, and `Wipe SD Card`.
 
 ### SD Card Circular Logging
 

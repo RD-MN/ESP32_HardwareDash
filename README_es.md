@@ -137,7 +137,7 @@ Pestañas de la Web UI:
 2. **All Sensors:** Lista completa de LibreHardwareMonitor ordenada con **CPU** y **GPU** al principio, filtro de búsqueda, botón `Copy Key` y `Pin S2` para fijar filas en Pantalla 2.
 3. **Screen 1 Editor:** Editor visual con ajuste a grilla (`1/4/8 px`), barra de widgets (`label`, `arc`, `bar`, `sparkline`, `clock`, `panel`, máx. 24), previsualización en vivo (`150 ms`), fondos integrados (`Slate`, `Obsidian Gold`) o color hexadecimal, `Reset Default` y `Save to ESP32`.
 4. **Log Viewer:** Permite elegir entre `Telemetry` (`log_*.csv`) y `Events` (`events.log` / `events.prev.log`), muestra tablas formateadas con fecha/hora local y se actualiza automáticamente cada **5 segundos** mientras la pestaña esté visible.
-5. **Settings & SD Logs:** Configuración de puerto COM, baudios (`460800` / `115200`), frecuencia de sondeo, adaptador/unidad de red, tiempos/brillo de retroiluminación, intervalo de SD, `Allow LAN` (`0.0.0.0:8787`, requiere reiniciar) con `LAN PIN` opcional (4–8 dígitos), `Run on Startup`, descarga de CSV y botón `Wipe SD Card`.
+5. **Settings & SD Logs:** Configuración de puerto COM, baudios (`460800` / `115200`), frecuencia de sondeo, adaptador/unidad de red, tiempos/brillo de retroiluminación, intervalo de SD, `Allow LAN` (`0.0.0.0:8787`, requiere reiniciar; exige un `LAN PIN` de 4–8 dígitos), `Run on Startup`, descarga de CSV y botón `Wipe SD Card`.
 
 ### Registro Circular en microSD
 

@@ -17,7 +17,7 @@ public:
 private:
     bool ready_ = false;
     uint16_t layout_ver_ = 1;
-    bool atomic_write_json(const char* path, const char* tmp_path, const JsonDocument& doc);
+    bool atomic_write_json(const char* path, const char* tmp_path, const char* bak_path, const JsonDocument& doc);
 };
 
 #endif // STORAGE_MANAGER_H

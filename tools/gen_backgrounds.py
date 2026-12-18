@@ -110,19 +110,27 @@ def main() -> None:
     FW_ASSETS_DIR.mkdir(parents=True, exist_ok=True)
     WEB_BG_DIR.mkdir(parents=True, exist_ok=True)
 
-    sources = {
-        "slate": args.import_slate or (ASSETS_BG_DIR / "slate.jpg"),
-        "obsidian_gold": args.import_obsidian or (ASSETS_BG_DIR / "obsidian_gold.jpg"),
+    explicit_imports = {
+        "slate": args.import_slate,
+        "obsidian_gold": args.import_obsidian,
     }
 
     write_header(FW_ASSETS_DIR / "backgrounds.h")
 
-    for name, src in sources.items():
-        if not src.exists():
-            raise FileNotFoundError(f"Missing source image for '{name}': {src}")
-        resized = center_crop_resize(src)
+    for name, import_src in explicit_imports.items():
         jpg_out = ASSETS_BG_DIR / f"{name}.jpg"
-        resized.save(jpg_out, format="JPEG", quality=92, optimize=True)
+        if import_src is not None:
+            if not import_src.exists():
+                raise FileNotFoundError(f"Missing source image for '{name}': {import_src}")
+            resized = center_crop_resize(import_src)
+            resized.save(jpg_out, format="JPEG", quality=92, optimize=True)
+        else:
+            if not jpg_out.exists():
+                raise FileNotFoundError(f"Missing existing image for '{name}': {jpg_out}")
+            with Image.open(jpg_out) as existing:
+                resized = existing.convert("RGB")
+                if resized.size != (TARGET_W, TARGET_H):
+                    resized = center_crop_resize(jpg_out)
         shutil.copy2(jpg_out, WEB_BG_DIR / f"{name}.jpg")
         rgb565 = to_rgb565_bytes(resized)
         c_out = FW_ASSETS_DIR / f"bg_{name}.c"

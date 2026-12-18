@@ -41,8 +41,10 @@ private:
     uint32_t min_idx_ = 1;
     uint32_t max_idx_ = 1;
     uint64_t total_bytes_ = 0;
+    uint64_t quota_bytes_ = SD_QUOTA_BYTES;
     uint32_t active_size_ = 0;
     uint32_t last_flush_ms_ = 0;
+    uint8_t flush_fail_count_ = 0;
 
     char ram_buf_[4096]{};
     size_t ram_len_ = 0;

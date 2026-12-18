@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { api } from '../api';
+import { api, UnauthorizedError } from '../api';
 import type { SdFileEntry } from '../types';
 
 type LogKind = 'telemetry' | 'events';
@@ -87,13 +87,15 @@ function levelColor(level: string): string {
   return 'var(--cyan)';
 }
 
+const PAGE_SIZE = 200;
+
 export function LogViewerTab() {
   const [logKind, setLogKind] = useState<LogKind | null>(null);
   const [files, setFiles] = useState<SdFileEntry[]>([]);
   const [selectedFile, setSelectedFile] = useState<string>('');
   const [telemRows, setTelemRows] = useState<TelemetryRow[]>([]);
   const [eventRows, setEventRows] = useState<EventRow[]>([]);
-  const [showAllRows, setShowAllRows] = useState(false);
+  const [page, setPage] = useState(0);
   const [loadingList, setLoadingList] = useState(false);
   const [loadingContent, setLoadingContent] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -102,6 +104,14 @@ export function LogViewerTab() {
   const inFlightRef = useRef(false);
   const reqIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const listReqIdRef = useRef(0);
+  const listAbortRef = useRef<AbortController | null>(null);
+
+  const cancelListPending = () => {
+    listReqIdRef.current += 1;
+    listAbortRef.current?.abort();
+    listAbortRef.current = null;
+  };
 
   const cancelPending = () => {
     reqIdRef.current += 1;
@@ -110,7 +120,10 @@ export function LogViewerTab() {
     inFlightRef.current = false;
   };
 
-  useEffect(() => cancelPending, []);
+  useEffect(() => () => {
+    cancelListPending();
+    cancelPending();
+  }, []);
 
   const filterFiles = (all: SdFileEntry[], kind: LogKind): SdFileEntry[] => {
     if (kind === 'telemetry') {
@@ -124,30 +137,41 @@ export function LogViewerTab() {
   };
 
   const refreshList = async (kind: LogKind) => {
+    cancelListPending();
+    const listReqId = ++listReqIdRef.current;
+    const ctrl = new AbortController();
+    listAbortRef.current = ctrl;
     setLoadingList(true);
     setErr(null);
     try {
-      const all = await api.sdLogs();
+      const all = await api.sdLogs(ctrl.signal);
+      if (listReqId !== listReqIdRef.current) return;
       setFiles(all);
       const filtered = filterFiles(all, kind);
       setSelectedFile((prev) =>
         filtered.some((f) => f.n === prev) ? prev : (filtered[0]?.n ?? '')
       );
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Failed to list SD logs');
+      if (e instanceof DOMException && e.name === 'AbortError') return;
+      if (listReqId !== listReqIdRef.current) return;
+      if (!(e instanceof UnauthorizedError)) {
+        setErr(e instanceof Error ? e.message : 'Failed to list SD logs');
+      }
     } finally {
-      setLoadingList(false);
+      if (listAbortRef.current === ctrl) listAbortRef.current = null;
+      if (listReqId === listReqIdRef.current) setLoadingList(false);
     }
   };
 
   const selectKind = async (kind: LogKind) => {
     cancelPending();
+    cancelListPending();
     setLogKind(kind);
     setHasLoaded(false);
     setLoadingContent(false);
     setTelemRows([]);
     setEventRows([]);
-    setShowAllRows(false);
+    setPage(0);
     await refreshList(kind);
   };
 
@@ -160,7 +184,7 @@ export function LogViewerTab() {
     if (!silent) {
       setLoadingContent(true);
       setErr(null);
-      setShowAllRows(false);
+      setPage(0);
     }
     try {
       const text = await api.sdReadText(file, ctrl.signal);
@@ -177,11 +201,15 @@ export function LogViewerTab() {
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') return;
       if (reqId !== reqIdRef.current) return;
-      setErr(e instanceof Error ? e.message : 'Failed to load log file');
+      if (!(e instanceof UnauthorizedError)) {
+        setErr(e instanceof Error ? e.message : 'Failed to load log file');
+      }
     } finally {
       if (abortRef.current === ctrl) abortRef.current = null;
-      inFlightRef.current = false;
-      if (!silent) setLoadingContent(false);
+      if (reqId === reqIdRef.current) {
+        inFlightRef.current = false;
+        if (!silent) setLoadingContent(false);
+      }
     }
   };
 
@@ -215,8 +243,11 @@ export function LogViewerTab() {
 
   const visibleFiles = logKind ? filterFiles(files, logKind) : [];
   const totalCount = logKind === 'telemetry' ? telemRows.length : eventRows.length;
-  const shownTelem = showAllRows ? telemRows : telemRows.slice(0, 500);
-  const shownEvents = showAllRows ? eventRows : eventRows.slice(0, 500);
+  const pageCount = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+  const safePage = Math.min(page, pageCount - 1);
+  const startIdx = safePage * PAGE_SIZE;
+  const shownTelem = telemRows.slice(startIdx, startIdx + PAGE_SIZE);
+  const shownEvents = eventRows.slice(startIdx, startIdx + PAGE_SIZE);
 
   return (
     <div class="glass-card">
@@ -256,7 +287,7 @@ export function LogViewerTab() {
                 setLoadingContent(false);
                 setTelemRows([]);
                 setEventRows([]);
-                setShowAllRows(false);
+                setPage(0);
               }}
               style={{ flex: '1 1 200px', minWidth: '180px' }}
               disabled={loadingList || visibleFiles.length === 0}
@@ -384,10 +415,26 @@ export function LogViewerTab() {
             </div>
           )}
 
-          {totalCount > 500 && !showAllRows && (
-            <div class="row">
-              <button type="button" class="btn" onClick={() => setShowAllRows(true)}>
-                Show all {totalCount} rows (currently showing latest 500)
+          {totalCount > PAGE_SIZE && (
+            <div class="row" style={{ justifyContent: 'space-between' }}>
+              <button
+                type="button"
+                class="btn"
+                disabled={safePage === 0}
+                onClick={() => setPage((p) => Math.max(0, p - 1))}
+              >
+                Previous
+              </button>
+              <span class="pill mono">
+                Page {safePage + 1} of {pageCount} ({startIdx + 1}–{Math.min(startIdx + PAGE_SIZE, totalCount)} of {totalCount})
+              </span>
+              <button
+                type="button"
+                class="btn"
+                disabled={safePage + 1 >= pageCount}
+                onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
+              >
+                Next
               </button>
             </div>
           )}

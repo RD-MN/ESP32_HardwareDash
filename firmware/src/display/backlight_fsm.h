@@ -30,6 +30,10 @@ public:
     }
 
     uint8_t tick(uint32_t now_ms) {
+        // Latch OFF across the 49.7-day millis() rollover; only on_serial_rx() or reset_boot() wakes
+        if (state_ == BacklightState::OFF) {
+            return 0;
+        }
         if (!has_rx_) {
             // At boot before first host packet, check boot elapsed against off_ms_
             uint32_t elapsed = now_ms - boot_ms_;

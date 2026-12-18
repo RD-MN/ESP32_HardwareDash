@@ -97,9 +97,16 @@ pub struct Layout {
     pub widgets: Vec<Widget>,
 }
 
+pub fn is_valid_hex_color(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s.as_bytes()[1..].iter().all(|b| b.is_ascii_hexdigit())
+}
+
 pub fn validate_layout(layout: &Layout) -> Result<(), String> {
     if !matches!(layout.bg.as_str(), "none" | "slate" | "obsidian_gold") {
         return Err(format!("unsupported background preset '{}'", layout.bg));
+    }
+    if !is_valid_hex_color(&layout.bg_color) {
+        return Err(format!("invalid bg_color '{}'", layout.bg_color));
     }
     if layout.widgets.len() > MAX_S1_WIDGETS {
         return Err(format!(
@@ -109,6 +116,9 @@ pub fn validate_layout(layout: &Layout) -> Result<(), String> {
         ));
     }
     for w in &layout.widgets {
+        if w.id.is_empty() || w.id.len() > 40 {
+            return Err(format!("invalid widget id length for '{}'", w.id));
+        }
         if !matches!(
             w.widget_type.as_str(),
             "label" | "arc" | "bar" | "sparkline" | "clock" | "panel"
@@ -120,11 +130,71 @@ pub fn validate_layout(layout: &Layout) -> Result<(), String> {
                 return Err(format!("unsupported font size {f}"));
             }
         }
-        if w.x < 0 || w.y < 0 || w.w <= 0 || w.h <= 0 || w.x + w.w > 320 || w.y + w.h > 226 {
+        let x_end = w
+            .x
+            .checked_add(w.w)
+            .ok_or_else(|| format!("widget '{}' x+w overflow", w.id))?;
+        let y_end = w
+            .y
+            .checked_add(w.h)
+            .ok_or_else(|| format!("widget '{}' y+h overflow", w.id))?;
+        if w.x < 0 || w.y < 0 || w.w <= 0 || w.h <= 0 || x_end > 320 || y_end > 226 {
             return Err(format!(
                 "widget '{}' ({},{} {}x{}) exceeds 320x226 safe area",
                 w.id, w.x, w.y, w.w, w.h
             ));
+        }
+        if w.sensor.as_deref().is_some_and(|s| s.len() > 64) {
+            return Err(format!("widget '{}' sensor name too long", w.id));
+        }
+        if w.fmt.as_deref().is_some_and(|s| s.len() > 64) {
+            return Err(format!("widget '{}' fmt too long", w.id));
+        }
+        if w.text.as_deref().is_some_and(|s| s.len() > 64) {
+            return Err(format!("widget '{}' text too long", w.id));
+        }
+        if let Some(a) = w.align.as_deref() {
+            if !matches!(a, "left" | "center" | "right") {
+                return Err(format!("widget '{}' invalid align '{a}'", w.id));
+            }
+        }
+        if let Some(c) = w.color.as_deref() {
+            if !is_valid_hex_color(c) {
+                return Err(format!("widget '{}' invalid color '{c}'", w.id));
+            }
+        }
+        if let Some(c) = w.track.as_deref() {
+            if !is_valid_hex_color(c) {
+                return Err(format!("widget '{}' invalid track color '{c}'", w.id));
+            }
+        }
+        if w.border.is_some_and(|b| b > 16) {
+            return Err(format!("widget '{}' border must be <= 16", w.id));
+        }
+        if w.radius.is_some_and(|r| r > 64) {
+            return Err(format!("widget '{}' radius must be <= 64", w.id));
+        }
+        if w.width.is_some_and(|lw| !(1..=64).contains(&lw)) {
+            return Err(format!("widget '{}' width must be 1..=64", w.id));
+        }
+        if let (Some(min), Some(max)) = (w.min, w.max) {
+            if min >= max {
+                return Err(format!("widget '{}' min must be < max", w.id));
+            }
+        }
+        if w.thresholds.len() > 8 {
+            return Err(format!("widget '{}' has too many thresholds", w.id));
+        }
+        for th in &w.thresholds {
+            if !th.gt.is_finite() {
+                return Err(format!("widget '{}' threshold gt must be finite", w.id));
+            }
+            if !is_valid_hex_color(&th.color) {
+                return Err(format!(
+                    "widget '{}' invalid threshold color '{}'",
+                    w.id, th.color
+                ));
+            }
         }
     }
     Ok(())
@@ -341,5 +411,34 @@ mod tests {
         stripped.push(b'}');
         let got_crc = framed[tag_pos + 7..framed.len() - 1].parse::<u8>().unwrap();
         assert_eq!(got_crc, crc8_maxim(&stripped));
+    }
+
+    #[test]
+    fn validate_layout_rejects_overflow_and_invalid_fields() {
+        let mut l = default_v1_layout();
+        l.widgets[0].x = i32::MAX;
+        l.widgets[0].w = 10;
+        assert!(validate_layout(&l).is_err());
+
+        let mut l = default_v1_layout();
+        l.widgets[0].y = i32::MAX;
+        l.widgets[0].h = 10;
+        assert!(validate_layout(&l).is_err());
+
+        let mut l = default_v1_layout();
+        l.bg_color = "red".into();
+        assert!(validate_layout(&l).is_err());
+
+        let mut l = default_v1_layout();
+        l.widgets[0].min = Some(100);
+        l.widgets[0].max = Some(100);
+        assert!(validate_layout(&l).is_err());
+
+        let mut l = default_v1_layout();
+        l.widgets[0].thresholds.push(Threshold {
+            gt: f32::NAN,
+            color: "#FF0000".into(),
+        });
+        assert!(validate_layout(&l).is_err());
     }
 }

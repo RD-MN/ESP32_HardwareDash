@@ -1,4 +1,5 @@
 #include "sd_logger.h"
+#include "sd_filename.h"
 #include <Arduino.h>
 #include <SD.h>
 #include <SPI.h>
@@ -19,14 +20,7 @@ void chunk_path(uint32_t idx, char* out, size_t len) {
 }
 
 bool parse_chunk_index(const char* name, uint32_t& idx_out) {
-    const char* base = strrchr(name, '/');
-    base = base ? base + 1 : name;
-    unsigned long val = 0;
-    if (sscanf(base, "log_%lu.csv", &val) == 1) {
-        idx_out = static_cast<uint32_t>(val);
-        return true;
-    }
-    return false;
+    return parse_sd_chunk_index(name, idx_out);
 }
 } // namespace
 
@@ -37,6 +31,15 @@ bool SdRingLogger::init() {
         return false;
     }
     sd_ok_ = true;
+    flush_fail_count_ = 0;
+
+    uint64_t card_bytes = SD.totalBytes();
+    if (card_bytes > 0) {
+        uint64_t safe_cap = (card_bytes * 85ULL) / 100ULL;
+        quota_bytes_ = safe_cap < SD_QUOTA_BYTES ? safe_cap : SD_QUOTA_BYTES;
+    } else {
+        quota_bytes_ = SD_QUOTA_BYTES;
+    }
 
     if (!SD.exists(LOG_ROOT)) SD.mkdir(LOG_ROOT);
     if (!SD.exists(TELEM_DIR)) SD.mkdir(TELEM_DIR);
@@ -54,7 +57,12 @@ void SdRingLogger::scan_existing() {
     active_size_ = 0;
 
     File dir = SD.open(TELEM_DIR);
-    if (!dir || !dir.isDirectory()) return;
+    if (!dir || !dir.isDirectory()) {
+        if (dir) dir.close();
+        min_idx_ = 1;
+        max_idx_ = 1;
+        return;
+    }
 
     File entry = dir.openNextFile();
     while (entry) {
@@ -83,16 +91,25 @@ void SdRingLogger::scan_existing() {
 }
 
 void SdRingLogger::enforce_quota(uint32_t needed_bytes) {
-    while ((total_bytes_ + needed_bytes > SD_QUOTA_BYTES) && (min_idx_ < max_idx_)) {
+    uint16_t misses = 0;
+    bool rescanned = false;
+    while ((total_bytes_ + needed_bytes > quota_bytes_) && (min_idx_ < max_idx_)) {
         char path[48];
         chunk_path(min_idx_, path, sizeof(path));
         if (SD.exists(path)) {
+            misses = 0;
             File f = SD.open(path, FILE_READ);
             uint32_t sz = f ? f.size() : 0;
             if (f) f.close();
             if (SD.remove(path)) {
                 total_bytes_ = (total_bytes_ >= sz) ? (total_bytes_ - sz) : 0;
             }
+        } else if (++misses >= 64 && !rescanned) {
+            // Jump sparse gaps in chunk indices without linear scanning
+            rescanned = true;
+            scan_existing();
+            misses = 0;
+            continue;
         }
         min_idx_++;
     }
@@ -166,13 +183,33 @@ void SdRingLogger::flush() {
     char path[48];
     chunk_path(max_idx_, path, sizeof(path));
     File f = SD.open(path, FILE_APPEND);
-    if (f) {
-        size_t written = f.write(reinterpret_cast<const uint8_t*>(ram_buf_), ram_len_);
-        f.close();
-        active_size_ += static_cast<uint32_t>(written);
-        total_bytes_ += static_cast<uint32_t>(written);
+    if (!f) {
+        if (++flush_fail_count_ >= 3) {
+            sd_ok_ = false;
+            ram_len_ = 0;
+        }
+        return;
     }
-    ram_len_ = 0;
+
+    size_t written = f.write(reinterpret_cast<const uint8_t*>(ram_buf_), ram_len_);
+    f.close();
+    active_size_ += static_cast<uint32_t>(written);
+    total_bytes_ += static_cast<uint32_t>(written);
+
+    if (written == ram_len_) {
+        ram_len_ = 0;
+        flush_fail_count_ = 0;
+    } else if (written > 0) {
+        size_t rem = ram_len_ - written;
+        memmove(ram_buf_, ram_buf_ + written, rem);
+        ram_len_ = rem;
+        flush_fail_count_++;
+    } else {
+        if (++flush_fail_count_ >= 3) {
+            sd_ok_ = false;
+            ram_len_ = 0;
+        }
+    }
 }
 
 void SdRingLogger::log_event(const char* level, const char* msg, uint32_t unix_ts) {
@@ -194,15 +231,7 @@ void SdRingLogger::log_event(const char* level, const char* msg, uint32_t unix_t
 }
 
 bool SdRingLogger::is_safe_filename(const char* name) {
-    if (!name || !name[0] || strlen(name) > 40) return false;
-    if (strstr(name, "..") || strchr(name, '/') || strchr(name, '\\')) return false;
-    for (const char* p = name; *p; ++p) {
-        char c = *p;
-        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                  (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
-        if (!ok) return false;
-    }
-    return true;
+    return is_safe_sd_filename(name);
 }
 
 bool SdRingLogger::list_logs(JsonArray out) {
@@ -229,7 +258,10 @@ bool SdRingLogger::list_logs(JsonArray out) {
     }
 
     File dir = SD.open(TELEM_DIR);
-    if (!dir || !dir.isDirectory()) return true;
+    if (!dir || !dir.isDirectory()) {
+        if (dir) dir.close();
+        return true;
+    }
     File entry = dir.openNextFile();
     while (entry) {
         if (!entry.isDirectory()) {
@@ -258,12 +290,18 @@ int SdRingLogger::read_chunk(const char* filename, uint32_t offset, uint8_t* out
     }
 
     File f = SD.open(path, FILE_READ);
-    if (!f) return -1;
+    if (!f || f.isDirectory()) {
+        if (f) f.close();
+        return -1;
+    }
     if (offset >= f.size()) {
         f.close();
         return 0;
     }
-    f.seek(offset);
+    if (!f.seek(offset)) {
+        f.close();
+        return -1;
+    }
     int n = f.read(out_buf, max_len);
     f.close();
     return n;
@@ -273,14 +311,14 @@ namespace {
 bool wipe_dir_recursive(const char* dir_path, uint8_t depth) {
     if (depth > 6) return false;
 
-    for (uint16_t iter = 0; iter < 512; ++iter) {
+    for (uint16_t iter = 0; iter < 4096; ++iter) {
         File dir = SD.open(dir_path);
         if (!dir || !dir.isDirectory()) {
             if (dir) dir.close();
             return false;
         }
 
-        char child[96]{};
+        char child[160]{};
         bool found = false;
         bool is_dir = false;
         while (true) {
@@ -291,10 +329,13 @@ bool wipe_dir_recursive(const char* dir_path, uint8_t depth) {
             base = base ? base + 1 : raw_name;
             is_dir = entry.isDirectory();
             if (base[0] && strcmp(base, ".") != 0 && strcmp(base, "..") != 0) {
-                if (strcmp(dir_path, "/") == 0) {
-                    snprintf(child, sizeof(child), "/%s", base);
-                } else {
-                    snprintf(child, sizeof(child), "%s/%s", dir_path, base);
+                int n = (strcmp(dir_path, "/") == 0)
+                            ? snprintf(child, sizeof(child), "/%s", base)
+                            : snprintf(child, sizeof(child), "%s/%s", dir_path, base);
+                if (n < 0 || static_cast<size_t>(n) >= sizeof(child)) {
+                    entry.close();
+                    dir.close();
+                    return false;
                 }
                 found = true;
                 entry.close();

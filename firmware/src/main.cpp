@@ -69,9 +69,11 @@ void loop() {
     if (!is_off) {
         if (was_sleeping || (now - g_last_clock_ms >= 1000UL)) {
             g_last_clock_ms = now;
-            uint8_t hh = 0, mm = 0;
-            g_proto.local_hm(now, hh, mm);
-            g_ui.update_clock(hh, mm);
+            if (g_proto.has_time_sync()) {
+                uint8_t hh = 0, mm = 0;
+                g_proto.local_hm(now, hh, mm);
+                g_ui.update_clock(hh, mm);
+            }
         }
         if (was_sleeping) {
             lv_timer_handler();

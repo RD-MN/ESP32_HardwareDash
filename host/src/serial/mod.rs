@@ -8,7 +8,9 @@ use base64::Engine;
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serialport::{SerialPort, SerialPortType};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot, RwLock};
@@ -102,9 +104,11 @@ pub fn find_candidate_ports(preferred: Option<&str>) -> Vec<String> {
         }
     }
 
-    p1.extend(p2);
-    p1.extend(p3);
-    p1
+    if !p1.is_empty() || !p2.is_empty() {
+        p1.extend(p2);
+        return p1;
+    }
+    p3
 }
 
 fn unix_now_and_tz() -> (u64, i32) {
@@ -117,25 +121,113 @@ fn unix_now_and_tz() -> (u64, i32) {
 }
 
 const MAX_SD_DOWNLOAD_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SERIAL_LINE_BYTES: usize = 16 * 1024;
+const PORT_PROBE_COOLDOWN: Duration = Duration::from_secs(15);
 const HANDSHAKE_RETRY_MS: u64 = 500;
 const HANDSHAKE_TOTAL_MS: u64 = 2500;
 const SERIAL_POLL_TIMEOUT_MS: u64 = 20;
 
-fn open_and_handshake(port_name: &str, baud: u32) -> Result<(Box<dyn SerialPort>, HelloAck), String> {
+/// Reads a single line capped at `max_bytes` to prevent unbounded heap growth
+/// on noisy or non-ESP32 serial ports. Returns `InvalidData` if oversized.
+fn read_line_bounded<R: BufRead>(
+    reader: &mut R,
+    out: &mut String,
+    max_bytes: usize,
+) -> std::io::Result<usize> {
+    out.clear();
+    let mut raw = Vec::new();
+    let mut total = 0usize;
+    let mut overflowed = false;
+    loop {
+        let avail = reader.fill_buf()?;
+        if avail.is_empty() {
+            break;
+        }
+        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if !overflowed && raw.len().saturating_add(take) <= max_bytes {
+                raw.extend_from_slice(&avail[..take]);
+            } else {
+                overflowed = true;
+            }
+            total = total.saturating_add(take);
+            reader.consume(take);
+            break;
+        }
+        let len = avail.len();
+        if !overflowed && raw.len().saturating_add(len) <= max_bytes {
+            raw.extend_from_slice(avail);
+        } else {
+            overflowed = true;
+        }
+        total = total.saturating_add(len);
+        reader.consume(len);
+        if total > max_bytes.saturating_mul(2) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "serial line exceeded maximum length",
+            ));
+        }
+    }
+    if overflowed {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "serial line exceeded maximum length",
+        ));
+    }
+    if total == 0 {
+        return Ok(0);
+    }
+    *out = String::from_utf8_lossy(&raw).into_owned();
+    Ok(out.len())
+}
+
+fn handle_inbound_scr(
+    trimmed: &str,
+    status: &Arc<RwLock<DeviceStatus>>,
+    on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
+) {
+    if let Ok(scr) = serde_json::from_str::<ScrMsg>(trimmed) {
+        if scr.t == "scr" {
+            status.blocking_write().active_screen = scr.id;
+            let _ = on_screen_from_device.send(scr.id);
+        }
+    }
+}
+
+fn sleep_or_shutdown(dur: Duration, shutdown: &AtomicBool) -> bool {
+    let deadline = Instant::now() + dur;
+    while Instant::now() < deadline {
+        if shutdown.load(Ordering::Relaxed) {
+            return true;
+        }
+        let rem = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(rem.min(Duration::from_millis(100)));
+    }
+    shutdown.load(Ordering::Relaxed)
+}
+
+fn open_and_handshake(
+    port_name: &str,
+    baud: u32,
+    shutdown: &AtomicBool,
+) -> Result<(Box<dyn SerialPort>, HelloAck), String> {
     let mut port = serialport::new(port_name, baud)
         .timeout(Duration::from_millis(HANDSHAKE_RETRY_MS))
         .open()
         .map_err(|e| format!("open {port_name}: {e}"))?;
 
     // Brief settle for USB-UART auto-reset
-    std::thread::sleep(Duration::from_millis(150));
+    if sleep_or_shutdown(Duration::from_millis(150), shutdown) {
+        return Err("shutting down".into());
+    }
     let _ = port.clear(serialport::ClearBuffer::All);
 
     let mut reader = BufReader::new(port.try_clone().map_err(|e| e.to_string())?);
     let deadline = Instant::now() + Duration::from_millis(HANDSHAKE_TOTAL_MS);
     let mut last_send = Instant::now() - Duration::from_secs(10);
     let mut buf = String::new();
-    while Instant::now() < deadline {
+    while Instant::now() < deadline && !shutdown.load(Ordering::Relaxed) {
         if last_send.elapsed() >= Duration::from_millis(HANDSHAKE_RETRY_MS) {
             let (ts, tz) = unix_now_and_tz();
             let hello = HelloMsg {
@@ -151,8 +243,7 @@ fn open_and_handshake(port_name: &str, baud: u32) -> Result<(Box<dyn SerialPort>
             last_send = Instant::now();
         }
 
-        buf.clear();
-        match reader.read_line(&mut buf) {
+        match read_line_bounded(&mut reader, &mut buf, MAX_SERIAL_LINE_BYTES) {
             Ok(0) => break,
             Ok(_) => {
                 if let Ok(ack) = serde_json::from_str::<HelloAck>(buf.trim()) {
@@ -163,6 +254,7 @@ fn open_and_handshake(port_name: &str, baud: u32) -> Result<(Box<dyn SerialPort>
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
             Err(e) => return Err(e.to_string()),
         }
     }
@@ -176,10 +268,12 @@ pub fn spawn_serial_worker(
     mut rx: mpsc::Receiver<SerialCommand>,
     on_screen_from_device: tokio::sync::broadcast::Sender<u8>,
     ws_tx: tokio::sync::broadcast::Sender<crate::web::WsEvent>,
+    shutdown: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut seq: u16 = 1;
-        loop {
+        let mut probe_cooldowns: HashMap<String, Instant> = HashMap::new();
+        while !shutdown.load(Ordering::Relaxed) {
             let (preferred_port, baud, layout, cfg_snapshot) = {
                 let c = cfg.blocking_read();
                 (
@@ -200,16 +294,28 @@ pub fn spawn_serial_worker(
 
             let candidates = find_candidate_ports(preferred_port.as_deref());
             let mut connected_session: Option<(Box<dyn SerialPort>, HelloAck, String)> = None;
+            let now = Instant::now();
+            probe_cooldowns.retain(|_, until| *until > now);
 
             for port_name in candidates {
-                match open_and_handshake(&port_name, baud) {
+                if shutdown.load(Ordering::Relaxed) {
+                    return;
+                }
+                if preferred_port.is_none() && probe_cooldowns.get(&port_name).is_some_and(|&u| u > now) {
+                    continue;
+                }
+                match open_and_handshake(&port_name, baud, &shutdown) {
                     Ok((port, ack)) => {
+                        probe_cooldowns.remove(&port_name);
                         info!("connected to {} on {} (fw {})", ack.board, port_name, ack.fw);
                         connected_session = Some((port, ack, port_name));
                         break;
                     }
                     Err(e) => {
                         debug!("probe skipped: {e}");
+                        if preferred_port.is_none() {
+                            probe_cooldowns.insert(port_name, Instant::now() + PORT_PROBE_COOLDOWN);
+                        }
                     }
                 }
             }
@@ -237,7 +343,9 @@ pub fn spawn_serial_worker(
                     st.clone()
                 };
                 let _ = ws_tx.send(crate::web::WsEvent::Status(status_snap));
-                std::thread::sleep(Duration::from_secs(3));
+                if sleep_or_shutdown(Duration::from_secs(3), &shutdown) {
+                    return;
+                }
                 continue;
             };
 
@@ -276,6 +384,17 @@ pub fn spawn_serial_worker(
             }
 
             let Ok(clone) = port.try_clone() else {
+                warn!("failed to clone serial port handle for {port_name}");
+                let status_snap = {
+                    let mut st = status.blocking_write();
+                    st.connected = false;
+                    st.port = None;
+                    st.clone()
+                };
+                let _ = ws_tx.send(crate::web::WsEvent::Status(status_snap));
+                if sleep_or_shutdown(Duration::from_secs(3), &shutdown) {
+                    return;
+                }
                 continue;
             };
             let mut reader = BufReader::new(clone);
@@ -284,28 +403,25 @@ pub fn spawn_serial_worker(
             let mut line_buf = String::new();
             let mut broken = false;
 
-            while !broken {
+            while !broken && !shutdown.load(Ordering::Relaxed) {
                 // 1) Drain incoming lines from ESP32 (20ms read timeout acts as idle pace)
                 let mut had_read_timeout = false;
                 loop {
-                    line_buf.clear();
-                    match reader.read_line(&mut line_buf) {
+                    match read_line_bounded(&mut reader, &mut line_buf, MAX_SERIAL_LINE_BYTES) {
                         Ok(0) => {
                             broken = true;
                             break;
                         }
                         Ok(_) => {
-                            let trimmed = line_buf.trim();
-                            if let Ok(scr) = serde_json::from_str::<ScrMsg>(trimmed) {
-                                if scr.t == "scr" {
-                                    status.blocking_write().active_screen = scr.id;
-                                    let _ = on_screen_from_device.send(scr.id);
-                                }
-                            }
+                            handle_inbound_scr(line_buf.trim(), &status, &on_screen_from_device);
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
                             had_read_timeout = true;
                             break;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                            warn!("discarding oversized serial line on {port_name}");
+                            continue;
                         }
                         Err(e) => {
                             warn!("serial read error on {port_name}: {e}");
@@ -411,7 +527,7 @@ pub fn spawn_serial_worker(
                         }
                         SerialCommand::ResetLayout => {
                             seq = seq.wrapping_add(1);
-                            if let Ok(line) = serde_json::to_string(&LayoutResetMsg {
+                            if let Ok(line) = frame_with_crc(&LayoutResetMsg {
                                 t: "layout_reset",
                                 seq,
                             }) {
@@ -436,7 +552,7 @@ pub fn spawn_serial_worker(
                             }
                         }
                         SerialCommand::ListSdLogs(reply) => {
-                            match exec_sd_ls(&mut port, &mut reader) {
+                            match exec_sd_ls(&mut port, &mut reader, &status, &on_screen_from_device) {
                                 Ok(proto_res) => {
                                     if proto_res.is_err() {
                                         let mut st = status.blocking_write();
@@ -453,7 +569,7 @@ pub fn spawn_serial_worker(
                             }
                         }
                         SerialCommand::DownloadSdLog { filename, reply } => {
-                            match exec_sd_download(&mut port, &mut reader, &filename, &mut seq) {
+                            match exec_sd_download(&mut port, &mut reader, &filename, &mut seq, &status, &on_screen_from_device) {
                                 Ok(proto_res) => {
                                     let _ = reply.send(proto_res);
                                 }
@@ -465,7 +581,7 @@ pub fn spawn_serial_worker(
                             }
                         }
                         SerialCommand::WipeSd(reply) => {
-                            match exec_sd_wipe(&mut port, &mut reader, &mut seq) {
+                            match exec_sd_wipe(&mut port, &mut reader, &mut seq, &status, &on_screen_from_device) {
                                 Ok(Ok(())) => {
                                     let mut st = status.blocking_write();
                                     st.sd_ok = true;
@@ -510,7 +626,9 @@ pub fn spawn_serial_worker(
             let _ = ws_tx.send(crate::web::WsEvent::Status(status_snap));
             drop(reader);
             drop(port);
-            std::thread::sleep(Duration::from_secs(3));
+            if sleep_or_shutdown(Duration::from_secs(3), &shutdown) {
+                return;
+            }
         }
     })
 }
@@ -518,6 +636,8 @@ pub fn spawn_serial_worker(
 fn exec_sd_ls(
     port: &mut Box<dyn SerialPort>,
     reader: &mut BufReader<Box<dyn SerialPort>>,
+    status: &Arc<RwLock<DeviceStatus>>,
+    on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
 ) -> Result<Result<Vec<SdFileEntry>, String>, String> {
     let req = serde_json::to_string(&SdLsMsg { t: "sd_ls" }).map_err(|e| e.to_string())?;
     writeln!(port, "{req}").map_err(|e| e.to_string())?;
@@ -526,31 +646,35 @@ fn exec_sd_ls(
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut line = String::new();
     while Instant::now() < deadline {
-        line.clear();
-        match reader.read_line(&mut line) {
+        match read_line_bounded(reader, &mut line, MAX_SERIAL_LINE_BYTES) {
             Ok(0) => return Err("serial closed".into()),
             Ok(_) => {
-                if let Ok(res) = serde_json::from_str::<SdLsRes>(line.trim()) {
+                let trimmed = line.trim();
+                if let Ok(res) = serde_json::from_str::<SdLsRes>(trimmed) {
                     if res.t == "sd_ls_res" {
                         if !res.sd {
                             return Ok(Err("SD card not inserted or unmounted".into()));
                         }
                         return Ok(Ok(res.files));
                     }
+                } else {
+                    handle_inbound_scr(trimmed, status, on_screen_from_device);
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
             Err(e) => return Err(e.to_string()),
         }
     }
     Ok(Err("sd_ls timeout".into()))
 }
 
-fn exec_sd_download(
-    port: &mut Box<dyn SerialPort>,
-    reader: &mut BufReader<Box<dyn SerialPort>>,
+fn exec_sd_download_io<W: Write, R: BufRead, F: FnMut(&str)>(
+    writer: &mut W,
+    reader: &mut R,
     filename: &str,
     seq: &mut u16,
+    mut on_other_line: F,
 ) -> Result<Result<Vec<u8>, String>, String> {
     let mut out = Vec::new();
     let mut offset: u64 = 0;
@@ -564,16 +688,15 @@ fn exec_sd_download(
             seq: *seq,
         })
         .map_err(|e| e.to_string())?;
-        writeln!(port, "{req}").map_err(|e| e.to_string())?;
-        port.flush().map_err(|e| e.to_string())?;
+        writeln!(writer, "{req}").map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())?;
 
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut line = String::new();
         let mut got_chunk = false;
 
         while Instant::now() < deadline {
-            line.clear();
-            match reader.read_line(&mut line) {
+            match read_line_bounded(reader, &mut line, MAX_SERIAL_LINE_BYTES) {
                 Ok(0) => return Err("serial closed".into()),
                 Ok(_) => {
                     let trimmed = line.trim();
@@ -583,6 +706,9 @@ fn exec_sd_download(
                                 Ok(b) => b,
                                 Err(e) => return Ok(Err(format!("base64 error: {e}"))),
                             };
+                            if bytes.is_empty() {
+                                return Ok(Err("empty sd_chunk".into()));
+                            }
                             if crc8_maxim(&bytes) != chunk.crc {
                                 return Ok(Err("chunk CRC8 mismatch".into()));
                             }
@@ -604,10 +730,13 @@ fn exec_sd_download(
                                     return Ok(Err(ack.err.unwrap_or_else(|| "sd_err".into())));
                                 }
                             }
+                        } else {
+                            on_other_line(trimmed);
                         }
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::TimedOut => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
                 Err(e) => return Err(e.to_string()),
             }
         }
@@ -618,13 +747,28 @@ fn exec_sd_download(
     }
 }
 
+fn exec_sd_download(
+    port: &mut Box<dyn SerialPort>,
+    reader: &mut BufReader<Box<dyn SerialPort>>,
+    filename: &str,
+    seq: &mut u16,
+    status: &Arc<RwLock<DeviceStatus>>,
+    on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
+) -> Result<Result<Vec<u8>, String>, String> {
+    exec_sd_download_io(port, reader, filename, seq, |trimmed| {
+        handle_inbound_scr(trimmed, status, on_screen_from_device);
+    })
+}
+
 fn exec_sd_wipe(
     port: &mut Box<dyn SerialPort>,
     reader: &mut BufReader<Box<dyn SerialPort>>,
     seq: &mut u16,
+    status: &Arc<RwLock<DeviceStatus>>,
+    on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
 ) -> Result<Result<(), String>, String> {
     *seq = seq.wrapping_add(1);
-    let req = serde_json::to_string(&SdWipeMsg {
+    let req = frame_with_crc(&SdWipeMsg {
         t: "sd_wipe",
         seq: *seq,
     })
@@ -635,22 +779,78 @@ fn exec_sd_wipe(
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut line = String::new();
     while Instant::now() < deadline {
-        line.clear();
-        match reader.read_line(&mut line) {
+        match read_line_bounded(reader, &mut line, MAX_SERIAL_LINE_BYTES) {
             Ok(0) => return Err("serial closed".into()),
             Ok(_) => {
-                if let Ok(ack) = serde_json::from_str::<AckMsg>(line.trim()) {
+                let trimmed = line.trim();
+                if let Ok(ack) = serde_json::from_str::<AckMsg>(trimmed) {
                     if ack.t == "sd_wipe_ack" && ack.seq == *seq {
                         if ack.ok {
                             return Ok(Ok(()));
                         }
                         return Ok(Err(ack.err.unwrap_or_else(|| "sd_wipe_failed".into())));
                     }
+                } else {
+                    handle_inbound_scr(trimmed, status, on_screen_from_device);
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
             Err(e) => return Err(e.to_string()),
         }
     }
     Err("sd_wipe timeout".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn read_line_bounded_enforces_cap() {
+        let mut ok_reader = Cursor::new(b"hello\nworld\n".to_vec());
+        let mut buf = String::new();
+        assert_eq!(read_line_bounded(&mut ok_reader, &mut buf, 16).unwrap(), 6);
+        assert_eq!(buf, "hello\n");
+
+        let mut big_reader = Cursor::new(vec![b'a'; 100]);
+        let err = read_line_bounded(&mut big_reader, &mut buf, 32).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn exec_sd_download_rejects_zero_byte_chunk() {
+        let mut writer = Vec::new();
+        let mut reader = Cursor::new(
+            br#"{"t":"sd_chunk","seq":2,"off":0,"d":"","crc":0}
+"#
+            .to_vec(),
+        );
+        let mut seq = 1u16;
+        let res = exec_sd_download_io(&mut writer, &mut reader, "events.log", &mut seq, |_| {})
+            .expect("io ok");
+        assert_eq!(res.unwrap_err(), "empty sd_chunk");
+    }
+
+    #[test]
+    fn exec_sd_download_happy_path_and_scr_forwarding() {
+        let payload = b"ok\n";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(payload);
+        let crc = crc8_maxim(payload);
+        let stream = format!(
+            "{{\"t\":\"scr\",\"id\":2}}\n{{\"t\":\"sd_chunk\",\"seq\":2,\"off\":0,\"d\":\"{b64}\",\"crc\":{crc}}}\n{{\"t\":\"sd_eof\",\"f\":\"events.log\"}}\n"
+        );
+        let mut writer = Vec::new();
+        let mut reader = Cursor::new(stream.into_bytes());
+        let mut seq = 1u16;
+        let mut seen = Vec::new();
+        let res = exec_sd_download_io(&mut writer, &mut reader, "events.log", &mut seq, |line| {
+            seen.push(line.to_string());
+        })
+        .expect("io ok")
+        .expect("proto ok");
+        assert_eq!(res, payload);
+        assert_eq!(seen.len(), 1);
+    }
 }

@@ -1,7 +1,13 @@
 use crate::protocol::{default_v1_layout, Layout};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SlotMapping {
@@ -142,18 +148,137 @@ pub fn resolve_config_path() -> PathBuf {
     resolve_config_path_with(&exe_dir, appdata.as_deref())
 }
 
+pub fn is_valid_com_port(port: &str) -> bool {
+    #[cfg(windows)]
+    {
+        if port.len() < 4 || port.len() > 6 {
+            return false;
+        }
+        let Some(rest) = port.get(3..) else {
+            return false;
+        };
+        if !port[..3].eq_ignore_ascii_case("COM") {
+            return false;
+        }
+        rest.bytes().all(|b| b.is_ascii_digit())
+            && rest.parse::<u16>().is_ok_and(|n| n > 0)
+    }
+    #[cfg(not(windows))]
+    {
+        port.starts_with("/dev/tty")
+            && port.len() <= 64
+            && port
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'/' || b == b'_' || b == b'-' || b == b'.')
+    }
+}
+
+pub fn is_valid_lan_pin(pin: &str) -> bool {
+    (4..=8).contains(&pin.len()) && pin.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
+    crate::protocol::validate_layout(&cfg.layout)?;
+    if cfg.port == 0 {
+        return Err("port must be non-zero".into());
+    }
+    if !matches!(cfg.baud_rate, 115_200 | 460_800) {
+        return Err(format!("unsupported baud_rate {}", cfg.baud_rate));
+    }
+    if !(250..=60_000).contains(&cfg.poll_ms) {
+        return Err("poll_ms must be between 250 and 60000".into());
+    }
+    if cfg.bri > 100 || cfg.dim_bri > 100 {
+        return Err("brightness percentages must be <= 100".into());
+    }
+    // dim_sec, off_sec, and sd_sec are u16 (0..=65535 < 86400s).
+    if let Some(p) = cfg.com_port.as_deref().filter(|s| !s.is_empty()) {
+        if !is_valid_com_port(p) {
+            return Err(format!("invalid com_port '{p}'"));
+        }
+    }
+    if !matches!(cfg.net_unit.as_str(), "Mbps" | "MB/s") {
+        return Err(format!("invalid net_unit '{}'", cfg.net_unit));
+    }
+    if cfg.nic_mode.is_empty() || cfg.nic_mode.len() > 128 {
+        return Err("invalid nic_mode".into());
+    }
+    if cfg.slot_mappings.len() > 32 {
+        return Err("too many slot_mappings (max 32)".into());
+    }
+    for (k, v) in &cfg.slot_mappings {
+        if k.is_empty() || k.len() > 32 || v.source.len() > 128 || v.format.len() > 64 {
+            return Err(format!("invalid slot_mapping '{k}'"));
+        }
+    }
+    if cfg.pinned_sensors.len() > crate::protocol::MAX_S2_ROWS {
+        return Err(format!(
+            "too many pinned_sensors (max {})",
+            crate::protocol::MAX_S2_ROWS
+        ));
+    }
+    for p in &cfg.pinned_sensors {
+        if p.key.is_empty() || p.key.len() > 128 || p.label.len() > 64 || p.unit.len() > 16 {
+            return Err(format!("invalid pinned_sensor '{}'", p.key));
+        }
+    }
+    let pin_opt = cfg.lan_pin.as_deref().filter(|p| !p.is_empty());
+    if let Some(pin) = pin_opt {
+        if !is_valid_lan_pin(pin) {
+            return Err("lan_pin must be 4-8 digits".into());
+        }
+    }
+    if cfg.lan_enabled && pin_opt.is_none() {
+        return Err("lan_pin (4-8 digits) is required when Allow LAN is enabled".into());
+    }
+    Ok(())
+}
+
 pub fn load_config(path: &Path) -> AppConfig {
+    let bak = path.with_extension("json.bak");
     match std::fs::read_to_string(path) {
         Ok(raw) => match serde_json::from_str::<AppConfig>(&raw) {
             Ok(mut cfg) => {
+                let mut migrated = false;
                 if cfg.layout.ver < 3 {
+                    let _ = std::fs::copy(path, &bak);
                     cfg.layout = default_v1_layout();
+                    migrated = true;
+                }
+                if cfg.pinned_sensors.len() > crate::protocol::MAX_S2_ROWS {
+                    cfg.pinned_sensors.truncate(crate::protocol::MAX_S2_ROWS);
+                }
+                if cfg.lan_enabled
+                    && !cfg.lan_pin.as_deref().is_some_and(is_valid_lan_pin)
+                {
+                    tracing::error!(
+                        "lan_enabled is true in {} without a valid 4-8 digit lan_pin; disabling LAN mode",
+                        path.display()
+                    );
+                    cfg.lan_enabled = false;
+                    migrated = true;
+                }
+                if let Err(e) = validate_app_config(&cfg) {
+                    tracing::warn!(
+                        "invalid config in {}: {e}; backing up to {} and using defaults",
+                        path.display(),
+                        bak.display()
+                    );
+                    let _ = std::fs::rename(path, &bak);
+                    return AppConfig::default();
+                }
+                if migrated {
                     let _ = save_config(path, &cfg);
                 }
                 return cfg;
             }
             Err(e) => {
-                tracing::warn!("failed to parse {}: {e}; using defaults", path.display());
+                tracing::warn!(
+                    "failed to parse {}: {e}; backing up to {} and using defaults",
+                    path.display(),
+                    bak.display()
+                );
+                let _ = std::fs::rename(path, &bak);
             }
         },
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -164,18 +289,61 @@ pub fn load_config(path: &Path) -> AppConfig {
     AppConfig::default()
 }
 
-pub fn save_config(path: &Path, cfg: &AppConfig) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+#[cfg(windows)]
+fn atomic_replace(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+    let tmp_w: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
+    let dst_w: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+    let ok = unsafe {
+        MoveFileExW(
+            tmp_w.as_ptr(),
+            dst_w.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
     }
-    let tmp = path.with_extension("json.tmp");
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn atomic_replace(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::rename(tmp, dst)
+}
+
+pub fn save_config(path: &Path, cfg: &AppConfig) -> std::io::Result<()> {
+    let _guard = SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!("config.{}.{seq}.tmp", std::process::id()));
     let data = serde_json::to_string_pretty(cfg)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(&tmp, data)?;
-    if path.exists() {
-        let _ = std::fs::remove_file(path);
+
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        if let Err(e) = f.write_all(data.as_bytes()).and_then(|()| f.sync_all()) {
+            drop(f);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
     }
-    std::fs::rename(tmp, path)
+
+    if let Err(e) = atomic_replace(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -213,5 +381,27 @@ mod tests {
         assert_eq!(parsed.baud_rate, 460_800);
         assert_eq!(parsed.pinned_sensors.len(), 12);
         assert_eq!(parsed.layout.bg, "obsidian_gold");
+    }
+
+    #[test]
+    fn save_config_is_atomic_and_load_backs_up_corrupt() {
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("esp32_hwm_atomic_{uniq}"));
+        let cfg_path = dir.join("config.json");
+
+        let mut cfg = AppConfig { bri: 80, ..AppConfig::default() };
+        save_config(&cfg_path, &cfg).unwrap();
+        cfg.bri = 55;
+        save_config(&cfg_path, &cfg).unwrap();
+        let loaded = load_config(&cfg_path);
+        assert_eq!(loaded.bri, 55);
+
+        // Corrupt file gets backed up to config.json.bak
+        std::fs::write(&cfg_path, "{broken json").unwrap();
+        let fallback = load_config(&cfg_path);
+        assert_eq!(fallback.bri, 100);
+        assert!(dir.join("config.json.bak").exists());
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -45,13 +45,16 @@ lv_obj_t* Screen2Sensors::init() {
 
         lv_obj_t* nl = lv_label_create(row);
         lv_obj_align(nl, LV_ALIGN_LEFT_MID, 0, 0);
-        lv_obj_set_width(nl, 180);
+        lv_obj_set_width(nl, 174);
         lv_label_set_long_mode(nl, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_font(nl, &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_color(nl, lv_color_hex(0x9CA3AF), 0);
 
         lv_obj_t* vl = lv_label_create(row);
         lv_obj_align(vl, LV_ALIGN_RIGHT_MID, 0, 0);
+        lv_obj_set_width(vl, 110);
+        lv_label_set_long_mode(vl, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(vl, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_set_style_text_font(vl, &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_color(vl, lv_color_hex(0xF3F4F6), 0);
 
@@ -85,6 +88,9 @@ void Screen2Sensors::update_rows(JsonArrayConst rows) {
 
     for (uint8_t i = idx; i < active_rows_; ++i) {
         lv_obj_set_hidden(rows_[i].container, true);
+    }
+    if (idx < active_rows_) {
+        lv_obj_scroll_to_y(list_, 0, LV_ANIM_OFF);
     }
     active_rows_ = idx;
 

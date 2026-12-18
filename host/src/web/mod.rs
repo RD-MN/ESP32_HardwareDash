@@ -1,3 +1,4 @@
+pub use crate::config::validate_app_config;
 use crate::config::{save_config, AppConfig};
 use crate::protocol::{
     default_v1_layout, validate_layout, CfgSetMsg, Layout, Screen3Data,
@@ -6,7 +7,7 @@ use crate::sensor::{HardwareNode, SensorSnapshot};
 use crate::serial::{list_available_ports, DeviceStatus, PortInfo, SerialCommand};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path, Request, State};
-use axum::http::{header, HeaderValue, StatusCode, Uri};
+use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -14,10 +15,11 @@ use axum::{Json, Router};
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, oneshot, RwLock};
 
 #[derive(Debug, Clone, Serialize)]
@@ -39,6 +41,7 @@ pub enum WsEvent {
 pub struct AppState {
     pub config_path: PathBuf,
     pub config: Arc<RwLock<AppConfig>>,
+    pub config_write_lock: tokio::sync::Mutex<()>,
     pub snapshot: RwLock<SensorSnapshot>,
     pub latest_s1: RwLock<HashMap<String, serde_json::Value>>,
     pub latest_s2: RwLock<Vec<[String; 2]>>,
@@ -48,6 +51,8 @@ pub struct AppState {
     pub serial_tx: mpsc::Sender<SerialCommand>,
     pub ws_tx: broadcast::Sender<WsEvent>,
     pub all_sensors_subs: AtomicUsize,
+    pub pin_failures: Mutex<HashMap<IpAddr, (u32, Instant)>>,
+    pub shutdown_tx: tokio::sync::watch::Sender<bool>,
 }
 
 #[derive(RustEmbed)]
@@ -103,27 +108,8 @@ fn ct_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-pub fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
-    validate_layout(&cfg.layout)?;
-    if cfg.port == 0 {
-        return Err("port must be non-zero".into());
-    }
-    if !matches!(cfg.baud_rate, 115_200 | 460_800) {
-        return Err(format!("unsupported baud_rate {}", cfg.baud_rate));
-    }
-    if !(250..=60_000).contains(&cfg.poll_ms) {
-        return Err("poll_ms must be between 250 and 60000".into());
-    }
-    if cfg.bri > 100 || cfg.dim_bri > 100 {
-        return Err("brightness percentages must be <= 100".into());
-    }
-    if let Some(pin) = cfg.lan_pin.as_deref().filter(|p| !p.is_empty()) {
-        if !(4..=8).contains(&pin.len()) || !pin.chars().all(|c| c.is_ascii_digit()) {
-            return Err("lan_pin must be 4-8 digits".into());
-        }
-    }
-    Ok(())
-}
+const MAX_PIN_FAILURES: u32 = 5;
+const PIN_LOCKOUT_SECS: u64 = 60;
 
 pub fn content_type_for_sd_file(name: &str) -> &'static str {
     if name.ends_with(".log") {
@@ -133,43 +119,219 @@ pub fn content_type_for_sd_file(name: &str) -> &'static str {
     }
 }
 
+fn split_host_and_port(authority: &str) -> Option<(&str, Option<u16>)> {
+    if authority.is_empty() || authority.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
+        return None;
+    }
+    if let Some(rest) = authority.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let host = &authority[..=end + 1]; // include brackets for IPv6
+        let tail = &rest[end + 1..];
+        if tail.is_empty() {
+            return Some((host, None));
+        }
+        let port = tail.strip_prefix(':')?.parse::<u16>().ok()?;
+        return Some((host, Some(port)));
+    }
+    if let Some((host, port_str)) = authority.rsplit_once(':') {
+        if host.is_empty() || host.contains(':') {
+            return None;
+        }
+        let port = port_str.parse::<u16>().ok()?;
+        return Some((host, Some(port)));
+    }
+    Some((authority, None))
+}
+
+fn is_loopback_hostname(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]"
+}
+
+fn is_allowed_host(host: &str, lan_enabled: bool) -> bool {
+    if is_loopback_hostname(host) {
+        return true;
+    }
+    if !lan_enabled {
+        return false;
+    }
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    if bare.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    let lower = host.to_ascii_lowercase();
+    if lower.ends_with(".local") || lower.ends_with(".lan") {
+        return true;
+    }
+    // Single-label LAN hostname (no dots)
+    !host.contains('.')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn origin_matches_host(origin: &str, host_hdr: Option<&str>, lan_enabled: bool, cfg_port: u16) -> bool {
+    let rest = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"));
+    let Some(authority) = rest else {
+        return false;
+    };
+    if authority.contains('/') || authority.contains('?') || authority.contains('#') {
+        return false;
+    }
+    let Some((orig_host, orig_port)) = split_host_and_port(authority) else {
+        return false;
+    };
+    let eff_orig_port = orig_port.unwrap_or(if origin.starts_with("https://") { 443 } else { 80 });
+    if let Some(h) = host_hdr {
+        let Some((req_host, req_port)) = split_host_and_port(h) else {
+            return false;
+        };
+        let eff_req_port = req_port.unwrap_or(cfg_port);
+        if orig_host.eq_ignore_ascii_case(req_host) && eff_orig_port == eff_req_port {
+            return true;
+        }
+        return !lan_enabled
+            && is_loopback_hostname(orig_host)
+            && is_loopback_hostname(req_host)
+            && eff_orig_port == eff_req_port;
+    }
+    is_loopback_hostname(orig_host) && eff_orig_port == cfg_port
+}
+
+fn is_mutating_method(method: &Method) -> bool {
+    matches!(
+        *method,
+        Method::POST | Method::PUT | Method::DELETE | Method::PATCH
+    )
+}
+
+fn check_pin_lockout(map: &Mutex<HashMap<IpAddr, (u32, Instant)>>, ip: IpAddr, now: Instant) -> bool {
+    let Ok(mut guard) = map.lock() else {
+        return false;
+    };
+    if guard.len() > 256 {
+        guard.retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(PIN_LOCKOUT_SECS));
+    }
+    if let Some((fails, last)) = guard.get(&ip) {
+        if *fails >= MAX_PIN_FAILURES && now.duration_since(*last) < Duration::from_secs(PIN_LOCKOUT_SECS) {
+            return true;
+        }
+    }
+    false
+}
+
+fn record_pin_result(map: &Mutex<HashMap<IpAddr, (u32, Instant)>>, ip: IpAddr, ok: bool, now: Instant) {
+    let Ok(mut guard) = map.lock() else {
+        return;
+    };
+    if ok {
+        guard.remove(&ip);
+    } else {
+        let entry = guard.entry(ip).or_insert((0, now));
+        if now.duration_since(entry.1) >= Duration::from_secs(PIN_LOCKOUT_SECS) {
+            entry.0 = 0;
+        }
+        entry.0 = entry.0.saturating_add(1);
+        entry.1 = now;
+    }
+}
+
 pub async fn pin_auth_middleware(
     State(state): State<Arc<AppState>>,
     req: Request,
     next: Next,
 ) -> Response {
-    let (lan_enabled, lan_pin) = {
+    let (lan_enabled, lan_pin, cfg_port) = {
         let c = state.config.read().await;
-        (c.lan_enabled, c.lan_pin.clone())
+        (c.lan_enabled, c.lan_pin.clone(), c.port)
     };
 
+    // 1) Host header validation (DNS rebinding guard)
+    let host_hdr = req.headers().get(header::HOST).and_then(|v| v.to_str().ok());
+    if let Some(h) = host_hdr {
+        let Some((host_only, _)) = split_host_and_port(h) else {
+            return (StatusCode::FORBIDDEN, "Invalid Host header").into_response();
+        };
+        if !is_allowed_host(host_only, lan_enabled) {
+            return (StatusCode::FORBIDDEN, "Host not allowed").into_response();
+        }
+    }
+
+    let path = req.uri().path();
+    let mutating = is_mutating_method(req.method());
+
+    // 2) Origin check on /ws and mutating routes (CSWSH / CSRF guard)
+    if (path == "/ws" || mutating) && req.headers().contains_key(header::ORIGIN) {
+        let origin = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if !origin_matches_host(origin, host_hdr, lan_enabled, cfg_port) {
+            return (StatusCode::FORBIDDEN, "Cross-origin request rejected").into_response();
+        }
+    }
+
+    // 3) Custom CSRF header check on mutating API routes
+    if mutating {
+        let xrw = req
+            .headers()
+            .get("x-requested-with")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if !xrw.eq_ignore_ascii_case("esp32-hwm") {
+            return (StatusCode::FORBIDDEN, "Missing X-Requested-With header").into_response();
+        }
+    }
+
+    // 4) LAN PIN check for non-loopback peers (fails closed if ConnectInfo is missing)
     if lan_enabled {
         if let Some(expected_pin) = lan_pin.filter(|p| !p.is_empty()) {
-            // Fail closed if peer address is missing
-            let is_loopback = req
+            let peer_ip = req
                 .extensions()
                 .get::<ConnectInfo<SocketAddr>>()
-                .map(|ci| ci.0.ip().is_loopback())
-                .unwrap_or(false);
+                .map(|ci| ci.0.ip());
+            let Some(ip) = peer_ip else {
+                return (StatusCode::UNAUTHORIZED, "Invalid or missing LAN PIN").into_response();
+            };
 
-            if !is_loopback {
+            if !ip.is_loopback() {
+                let now = Instant::now();
+                if check_pin_lockout(&state.pin_failures, ip, now) {
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "Too many invalid PIN attempts; try again later",
+                    )
+                        .into_response();
+                }
+
                 let header_pin = req
                     .headers()
                     .get("x-pin")
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("");
-                let query_pin = req
-                    .uri()
-                    .query()
-                    .and_then(|q| {
-                        q.split('&')
-                            .filter_map(|kv| kv.split_once('='))
-                            .find(|(k, _)| *k == "pin")
-                            .map(|(_, v)| v)
-                    })
-                    .unwrap_or("");
+                let query_pin = if path == "/ws" {
+                    req.uri()
+                        .query()
+                        .and_then(|q| {
+                            q.split('&')
+                                .filter_map(|kv| kv.split_once('='))
+                                .find(|(k, _)| *k == "pin")
+                                .map(|(_, v)| v)
+                        })
+                        .unwrap_or("")
+                } else {
+                    ""
+                };
 
-                if !ct_eq(header_pin, &expected_pin) && !ct_eq(query_pin, &expected_pin) {
+                let ok = ct_eq(header_pin, &expected_pin)
+                    || (!query_pin.is_empty() && ct_eq(query_pin, &expected_pin));
+                record_pin_result(&state.pin_failures, ip, ok, now);
+                if !ok {
                     return (StatusCode::UNAUTHORIZED, "Invalid or missing LAN PIN").into_response();
                 }
             }
@@ -189,33 +351,64 @@ struct StatusResponse {
 async fn get_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> {
     let device = state.device_status.read().await.clone();
     let nics = state.nics_available.read().await.clone();
+    let ports = tokio::task::spawn_blocking(list_available_ports)
+        .await
+        .unwrap_or_default();
     Json(StatusResponse {
         device,
-        ports: list_available_ports(),
+        ports,
         nics,
     })
 }
 
-async fn get_config(State(state): State<Arc<AppState>>) -> Json<AppConfig> {
-    Json(state.config.read().await.clone())
+#[derive(Serialize)]
+struct ConfigResponse {
+    #[serde(flatten)]
+    config: AppConfig,
+    lan_pin_set: bool,
+}
+
+fn redacted_config_response(cfg: &AppConfig) -> ConfigResponse {
+    let lan_pin_set = cfg.lan_pin.as_deref().is_some_and(|p| !p.is_empty());
+    let mut redacted = cfg.clone();
+    redacted.lan_pin = None;
+    ConfigResponse {
+        config: redacted,
+        lan_pin_set,
+    }
+}
+
+async fn get_config(State(state): State<Arc<AppState>>) -> Json<ConfigResponse> {
+    Json(redacted_config_response(&*state.config.read().await))
 }
 
 async fn put_config(
     State(state): State<Arc<AppState>>,
     Json(mut new_cfg): Json<AppConfig>,
-) -> Result<Json<AppConfig>, (StatusCode, String)> {
-    if let Err(e) = validate_app_config(&new_cfg) {
-        return Err((StatusCode::BAD_REQUEST, e));
-    }
-    let (reconnect_serial, startup_changed) = {
+) -> Result<Json<ConfigResponse>, (StatusCode, String)> {
+    let _write_guard = state.config_write_lock.lock().await;
+    let (reconnect_serial, startup_changed, existing_pin) = {
         let cur = state.config.read().await;
         (
             cur.com_port != new_cfg.com_port || cur.baud_rate != new_cfg.baud_rate,
             cur.run_on_startup != new_cfg.run_on_startup,
+            cur.lan_pin.clone(),
         )
     };
+    match new_cfg.lan_pin.as_deref() {
+        None => new_cfg.lan_pin = existing_pin,
+        Some("") => new_cfg.lan_pin = None,
+        Some(_) => {}
+    }
+    if let Err(e) = validate_app_config(&new_cfg) {
+        return Err((StatusCode::BAD_REQUEST, e));
+    }
     if startup_changed {
-        if let Err(e) = crate::tray::set_run_on_startup(new_cfg.run_on_startup) {
+        let enable = new_cfg.run_on_startup;
+        let res = tokio::task::spawn_blocking(move || crate::tray::set_run_on_startup(enable))
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("autostart task failed: {e}")))?;
+        if let Err(e) = res {
             return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("autostart failed: {e}")));
         }
     }
@@ -223,7 +416,11 @@ async fn put_config(
         new_cfg.pinned_sensors.truncate(crate::protocol::MAX_S2_ROWS);
     }
 
-    save_config(&state.config_path, &new_cfg)
+    let cfg_path = state.config_path.clone();
+    let cfg_to_save = new_cfg.clone();
+    tokio::task::spawn_blocking(move || save_config(&cfg_path, &cfg_to_save))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let fw_cfg = CfgSetMsg {
@@ -241,7 +438,7 @@ async fn put_config(
         let _ = state.serial_tx.send(SerialCommand::Reconnect).await;
     }
 
-    Ok(Json(new_cfg))
+    Ok(Json(redacted_config_response(&new_cfg)))
 }
 
 async fn get_layout(State(state): State<Arc<AppState>>) -> Json<Layout> {
@@ -253,12 +450,15 @@ async fn put_layout(
     Json(layout): Json<Layout>,
 ) -> Result<Json<Layout>, (StatusCode, String)> {
     validate_layout(&layout).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    {
-        let mut cfg = state.config.write().await;
-        cfg.layout = layout.clone();
-        save_config(&state.config_path, &cfg)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    }
+    let _write_guard = state.config_write_lock.lock().await;
+    let mut cfg_to_save = state.config.read().await.clone();
+    cfg_to_save.layout = layout.clone();
+    let cfg_path = state.config_path.clone();
+    tokio::task::spawn_blocking(move || save_config(&cfg_path, &cfg_to_save))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state.config.write().await.layout = layout.clone();
     let _ = state
         .serial_tx
         .send(SerialCommand::PushLayout(layout.clone()))
@@ -270,12 +470,15 @@ async fn post_layout_reset(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Layout>, (StatusCode, String)> {
     let def = default_v1_layout();
-    {
-        let mut cfg = state.config.write().await;
-        cfg.layout = def.clone();
-        save_config(&state.config_path, &cfg)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    }
+    let _write_guard = state.config_write_lock.lock().await;
+    let mut cfg_to_save = state.config.read().await.clone();
+    cfg_to_save.layout = def.clone();
+    let cfg_path = state.config_path.clone();
+    tokio::task::spawn_blocking(move || save_config(&cfg_path, &cfg_to_save))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state.config.write().await.layout = def.clone();
     let _ = state.serial_tx.send(SerialCommand::ResetLayout).await;
     Ok(Json(def))
 }
@@ -293,7 +496,7 @@ async fn post_screen(
         return Err(StatusCode::BAD_REQUEST);
     }
     state.device_status.write().await.active_screen = req.id;
-    let _ = state.serial_tx.send(SerialCommand::SwitchScreen(req.id)).await;
+    let _ = state.serial_tx.try_send(SerialCommand::SwitchScreen(req.id));
     let _ = state.ws_tx.send(WsEvent::Screen { id: req.id });
     Ok(StatusCode::NO_CONTENT)
 }
@@ -321,6 +524,7 @@ async fn get_sd_logs(
 pub fn is_safe_sd_filename(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 40
+        && !name.starts_with('.')
         && !name.contains("..")
         && !name.contains('/')
         && !name.contains('\\')
@@ -401,6 +605,7 @@ async fn ws_handler(
 
 async fn handle_ws(mut socket: WebSocket, state: Arc<AppState>) {
     let mut rx = state.ws_tx.subscribe();
+    let mut sd_rx = state.shutdown_tx.subscribe();
     let mut sub_all = false;
 
     // Send initial status + telemetry snapshot immediately
@@ -410,7 +615,17 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<AppState>) {
     }
 
     loop {
+        if *sd_rx.borrow() {
+            let _ = socket.send(Message::Close(None)).await;
+            break;
+        }
         tokio::select! {
+            _ = sd_rx.changed() => {
+                if *sd_rx.borrow() {
+                    let _ = socket.send(Message::Close(None)).await;
+                    break;
+                }
+            }
             evt = rx.recv() => {
                 match evt {
                     Ok(ev) => {
@@ -440,13 +655,13 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<AppState>) {
                                 }
                                 WsInbound::Scr { id } if id < 3 => {
                                     state.device_status.write().await.active_screen = id;
-                                    let _ = state.serial_tx.send(SerialCommand::SwitchScreen(id)).await;
+                                    let _ = state.serial_tx.try_send(SerialCommand::SwitchScreen(id));
                                     let _ = state.ws_tx.send(WsEvent::Screen { id });
                                 }
                                 WsInbound::LayoutPreview { layout }
                                     if validate_layout(&layout).is_ok() =>
                                 {
-                                    let _ = state.serial_tx.send(SerialCommand::PreviewLayout(layout)).await;
+                                    let _ = state.serial_tx.try_send(SerialCommand::PreviewLayout(layout));
                                 }
                                 _ => {}
                             }
@@ -478,9 +693,11 @@ mod tests {
         };
         let (serial_tx, _) = mpsc::channel(8);
         let (ws_tx, _) = broadcast::channel(8);
+        let (shutdown_tx, _) = tokio::sync::watch::channel(false);
         Arc::new(AppState {
             config_path: std::env::temp_dir().join("esp32_hwm_test_cfg.json"),
             config: Arc::new(RwLock::new(cfg)),
+            config_write_lock: tokio::sync::Mutex::new(()),
             snapshot: RwLock::new(SensorSnapshot::default()),
             latest_s1: RwLock::new(HashMap::new()),
             latest_s2: RwLock::new(Vec::new()),
@@ -497,6 +714,8 @@ mod tests {
             serial_tx,
             ws_tx,
             all_sensors_subs: AtomicUsize::new(0),
+            pin_failures: Mutex::new(HashMap::new()),
+            shutdown_tx,
         })
     }
 
@@ -507,6 +726,8 @@ mod tests {
         assert!(!is_safe_sd_filename("../config.json"));
         assert!(!is_safe_sd_filename("sub/file.csv"));
         assert!(!is_safe_sd_filename("sub\\file.csv"));
+        assert!(!is_safe_sd_filename("."));
+        assert!(!is_safe_sd_filename(".hidden"));
         assert!(!is_safe_sd_filename(""));
     }
 
@@ -552,6 +773,7 @@ mod tests {
         let mut req_wipe_no_pin = Request::builder()
             .method("POST")
             .uri("/api/sd/wipe")
+            .header("x-requested-with", "esp32-hwm")
             .body(Body::empty())
             .unwrap();
         req_wipe_no_pin
@@ -562,14 +784,112 @@ mod tests {
 
         // Missing ConnectInfo fails closed (401)
         let req_missing_ci = Request::builder().uri("/api/config").body(Body::empty()).unwrap();
-        let res5 = app.oneshot(req_missing_ci).await.unwrap();
+        let res5 = app.clone().oneshot(req_missing_ci).await.unwrap();
         assert_eq!(res5.status(), StatusCode::UNAUTHORIZED);
+
+        // Query ?pin= rejected on regular HTTP endpoints
+        let mut req_query_pin = Request::builder()
+            .uri("/api/config?pin=4242")
+            .body(Body::empty())
+            .unwrap();
+        req_query_pin
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 50000))));
+        let res6 = app.clone().oneshot(req_query_pin).await.unwrap();
+        assert_eq!(res6.status(), StatusCode::UNAUTHORIZED);
+
+        // GET /api/config redacts raw lan_pin and sets lan_pin_set: true
+        let body = http_body_util::BodyExt::collect(res2.into_body())
+            .await
+            .unwrap()
+            .to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(json.get("lan_pin").is_none() || json.get("lan_pin").unwrap().is_null());
+        assert_eq!(json.get("lan_pin_set").and_then(|v| v.as_bool()), Some(true));
+
+        // Cross-origin mutating request returns 403
+        let mut req_csrf = Request::builder()
+            .method("POST")
+            .uri("/api/sd/wipe")
+            .header("host", "192.168.1.10:8787")
+            .header("origin", "https://evil.example")
+            .header("x-requested-with", "esp32-hwm")
+            .header("x-pin", "4242")
+            .body(Body::empty())
+            .unwrap();
+        req_csrf
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 50000))));
+        assert_eq!(app.clone().oneshot(req_csrf).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+        // Mutating request without X-Requested-With returns 403
+        let mut req_no_xrw = Request::builder()
+            .method("POST")
+            .uri("/api/sd/wipe")
+            .header("x-pin", "4242")
+            .body(Body::empty())
+            .unwrap();
+        req_no_xrw
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 50000))));
+        assert_eq!(app.clone().oneshot(req_no_xrw).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+        // DNS rebinding Host rejected
+        let mut req_bad_host = Request::builder()
+            .uri("/api/status")
+            .header("host", "attacker.example.com:8787")
+            .body(Body::empty())
+            .unwrap();
+        req_bad_host
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 50000))));
+        assert_eq!(app.clone().oneshot(req_bad_host).await.unwrap().status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn pin_rate_limit_locks_out_after_5_failures() {
+        let state = test_state(true, Some("4242"));
+        let app = build_router(state);
+        let ip = SocketAddr::from(([192, 168, 1, 77], 50001));
+
+        for _ in 0..5 {
+            let mut req = Request::builder()
+                .uri("/api/status")
+                .header("x-pin", "0000")
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(ip));
+            assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        }
+
+        let mut req_locked = Request::builder()
+            .uri("/api/status")
+            .header("x-pin", "4242")
+            .body(Body::empty())
+            .unwrap();
+        req_locked.extensions_mut().insert(ConnectInfo(ip));
+        assert_eq!(app.oneshot(req_locked).await.unwrap().status(), StatusCode::TOO_MANY_REQUESTS);
     }
 
     #[test]
     fn config_validation_and_sd_mime_checks() {
         let valid = AppConfig::default();
         assert!(validate_app_config(&valid).is_ok());
+
+        let lan_no_pin = AppConfig { lan_enabled: true, lan_pin: None, ..AppConfig::default() };
+        assert!(validate_app_config(&lan_no_pin).is_err());
+
+        let lan_with_pin = AppConfig { lan_enabled: true, lan_pin: Some("4242".into()), ..AppConfig::default() };
+        assert!(validate_app_config(&lan_with_pin).is_ok());
+
+        let bad_com = AppConfig { com_port: Some(r"\\.\PhysicalDrive0".into()), ..AppConfig::default() };
+        assert!(validate_app_config(&bad_com).is_err());
+
+        let ok_com = AppConfig { com_port: Some("COM9".into()), ..AppConfig::default() };
+        assert!(validate_app_config(&ok_com).is_ok());
+
+        let bad_unit = AppConfig { net_unit: "Gbps".into(), ..AppConfig::default() };
+        assert!(validate_app_config(&bad_unit).is_err());
 
         let bad_port = AppConfig { port: 0, ..AppConfig::default() };
         assert!(validate_app_config(&bad_port).is_err());

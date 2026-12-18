@@ -133,12 +133,9 @@ internal static class Program
                 || hwType == HardwareType.GpuIntel
                 || hwType == HardwareType.Network;
 
-            if (!includeTree && !isCore && extraHwTypes is { Count: > 0 })
+            if (!includeTree && !isCore && (extraHwTypes == null || !extraHwTypes.Contains(hwType.ToString())))
             {
-                if (!extraHwTypes.Contains(hwType.ToString()))
-                {
-                    continue;
-                }
+                continue;
             }
 
             try
@@ -172,12 +169,12 @@ internal static class Program
                     if (sname.Contains("upload"))
                     {
                         normKey = $"{prefix}_upload_speed";
-                        upBps = (ulong)Math.Max(0, val * 8.0);
+                        upBps = (ulong)Math.Clamp(val * 8.0, 0.0, 1e15);
                     }
                     else if (sname.Contains("download"))
                     {
                         normKey = $"{prefix}_download_speed";
-                        downBps = (ulong)Math.Max(0, val * 8.0);
+                        downBps = (ulong)Math.Clamp(val * 8.0, 0.0, 1e15);
                     }
                     else if (sname.Contains("utilization"))
                     {
@@ -299,7 +296,8 @@ internal static class Program
                         resp.Derived.VramUsed = Math.Max(resp.Derived.VramUsed, (int)Math.Round(val));
                     else if (s.SensorType == SensorType.Data && sl.Contains("memory used") && !sl.Contains("shared"))
                     {
-                        int vramMb = val < 1000.0 ? (int)Math.Round(val * 1024.0) : (int)Math.Round(val);
+                        // SensorType.Data in LibreHardwareMonitor is always reported in GB
+                        int vramMb = (int)Math.Clamp(Math.Round(val * 1024.0), 0.0, int.MaxValue);
                         resp.Derived.VramUsed = Math.Max(resp.Derived.VramUsed, vramMb);
                     }
                 }
@@ -381,7 +379,15 @@ internal static class Program
                     }
                 }
 
-                BridgeResponse resp = PollComputer(computer, includeTree, extra);
+                BridgeResponse resp;
+                try
+                {
+                    resp = PollComputer(computer, includeTree, extra);
+                }
+                catch (Exception ex)
+                {
+                    resp = new BridgeResponse { Ok = false, Err = ex.Message };
+                }
                 Console.WriteLine(JsonSerializer.Serialize(resp, JsonOpts));
                 Console.Out.Flush();
             }

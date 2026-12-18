@@ -16,19 +16,109 @@ use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::TaskScheduler::{
-    IExecAction, ITaskDefinition, ITaskFolder, ITaskService, TaskScheduler, TASK_ACTION_EXEC,
-    TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_HIGHEST,
+    IExecAction, ILogonTrigger, ITaskDefinition, ITaskFolder, ITaskService, TaskScheduler,
+    TASK_ACTION_EXEC, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_HIGHEST,
     TASK_TRIGGER_LOGON,
 };
 use windows::Win32::System::Variant::VARIANT;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetSystemMetrics, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, SM_CXSMICON,
-    SM_CYSMICON, SW_SHOWNORMAL,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics,
+    PeekMessageW, RegisterClassW, TranslateMessage, MSG, PM_REMOVE, SM_CXSMICON, SM_CYSMICON,
+    SW_SHOWNORMAL, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW,
 };
 
 const TASK_NAME: &str = "ESP32HWM_V2_AutoStart";
+const APP_MUTEX_NAME: &str = "ESP32HardwareMonitorV2Mutex";
 const OPEN_DEBOUNCE: Duration = Duration::from_millis(500);
+
+static SHUTDOWN_FLAG: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+
+struct MutexGuard(HANDLE);
+
+impl MutexGuard {
+    fn acquire(name: &str) -> Self {
+        let wide: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
+        let h = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
+        Self(h)
+    }
+}
+
+impl Drop for MutexGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+struct HiddenWindow(HWND);
+
+impl Drop for HiddenWindow {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { DestroyWindow(self.0) };
+        }
+    }
+}
+
+unsafe extern "system" fn shutdown_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CLOSE | WM_ENDSESSION => {
+            if let Some(flag) = SHUTDOWN_FLAG.get() {
+                flag.store(true, Ordering::Relaxed);
+            }
+            0
+        }
+        WM_QUERYENDSESSION => {
+            if let Some(flag) = SHUTDOWN_FLAG.get() {
+                flag.store(true, Ordering::Relaxed);
+            }
+            1
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn create_shutdown_window() -> HiddenWindow {
+    let class_name: Vec<u16> = OsStr::new("ESP32HWM_MsgWnd")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    unsafe {
+        let hinst = GetModuleHandleW(std::ptr::null());
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(shutdown_wnd_proc),
+            hInstance: hinst,
+            lpszClassName: class_name.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        let _ = RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            class_name.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinst,
+            std::ptr::null(),
+        );
+        HiddenWindow(hwnd)
+    }
+}
 
 fn should_open_browser(last_open: &mut Option<Instant>, now: Instant) -> bool {
     if last_open.is_some_and(|prev| now.duration_since(prev) < OPEN_DEBOUNCE) {
@@ -111,6 +201,8 @@ pub fn set_run_on_startup(enable: bool) -> Result<(), String> {
     let triggers = unsafe { task.Triggers() }.map_err(|e| e.to_string())?;
     let trigger = unsafe { triggers.Create(TASK_TRIGGER_LOGON) }.map_err(|e| e.to_string())?;
     unsafe { trigger.SetEnabled(VARIANT_TRUE) }.map_err(|e| e.to_string())?;
+    let logon_trigger: ILogonTrigger = trigger.cast().map_err(|e| e.to_string())?;
+    unsafe { logon_trigger.SetDelay(&BSTR::from("PT5S")) }.map_err(|e| e.to_string())?;
 
     let actions = unsafe { task.Actions() }.map_err(|e| e.to_string())?;
     let raw_action = unsafe { actions.Create(TASK_ACTION_EXEC) }.map_err(|e| e.to_string())?;
@@ -138,8 +230,77 @@ pub fn set_run_on_startup(enable: bool) -> Result<(), String> {
     Ok(())
 }
 
+pub fn task_exists() -> Result<bool, String> {
+    let _com = ComGuard::init()?;
+    let empty = VARIANT::default();
+
+    let service: ITaskService =
+        unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("TaskScheduler COM init failed: {e}"))?;
+    unsafe { service.Connect(&empty, &empty, &empty, &empty) }
+        .map_err(|e| format!("TaskScheduler connect failed: {e}"))?;
+
+    let root_path = BSTR::from("\\");
+    let folder: ITaskFolder =
+        unsafe { service.GetFolder(&root_path) }.map_err(|e| format!("GetFolder failed: {e}"))?;
+    let task_name = BSTR::from(TASK_NAME);
+
+    match unsafe { folder.GetTask(&task_name) } {
+        Ok(_) => Ok(true),
+        Err(e) => {
+            let code = e.code().0 as u32;
+            if code == 0x8007_0002 || code == 0x8007_0003 {
+                Ok(false)
+            } else {
+                Err(format!("GetTask failed: {e}"))
+            }
+        }
+    }
+}
+
+/// Returns `true` if `cfg.run_on_startup` was changed and must be persisted.
+fn reconcile_startup_task_with<F, R>(cfg: &mut AppConfig, check_exists: F, register: R) -> bool
+where
+    F: FnOnce() -> Result<bool, String>,
+    R: FnOnce() -> Result<(), String>,
+{
+    if !cfg.run_on_startup {
+        return false;
+    }
+    match check_exists() {
+        Ok(true) => false,
+        Ok(false) => {
+            tracing::warn!(
+                "scheduled task {TASK_NAME} missing while run_on_startup=true; re-registering"
+            );
+            if let Err(e) = register() {
+                tracing::warn!(
+                    "failed to re-register {TASK_NAME}: {e}; setting run_on_startup=false"
+                );
+                cfg.run_on_startup = false;
+                return true;
+            }
+            false
+        }
+        Err(e) => {
+            tracing::warn!("could not verify scheduled task {TASK_NAME}: {e}");
+            false
+        }
+    }
+}
+
+pub fn reconcile_startup_task(config_path: &std::path::Path, cfg: &mut AppConfig) {
+    if reconcile_startup_task_with(cfg, task_exists, || set_run_on_startup(true)) {
+        if let Err(e) = save_config(config_path, cfg) {
+            tracing::warn!("failed to save reconciled run_on_startup config: {e}");
+        }
+    }
+}
+
 pub fn open_dashboard_in_browser(port: u16) {
+    // Route via explorer.exe so the browser runs under the user's medium-integrity shell
     let verb: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+    let exe: Vec<u16> = OsStr::new("explorer.exe").encode_wide().chain(Some(0)).collect();
     let url: Vec<u16> = OsStr::new(&format!("http://127.0.0.1:{port}"))
         .encode_wide()
         .chain(Some(0))
@@ -148,8 +309,8 @@ pub fn open_dashboard_in_browser(port: u16) {
         ShellExecuteW(
             std::ptr::null_mut(),
             verb.as_ptr(),
+            exe.as_ptr(),
             url.as_ptr(),
-            std::ptr::null(),
             std::ptr::null(),
             SW_SHOWNORMAL,
         );
@@ -225,6 +386,10 @@ pub fn run_tray_loop(
     device_status: Arc<RwLock<DeviceStatus>>,
     shutdown: Arc<AtomicBool>,
 ) {
+    let _app_mutex = MutexGuard::acquire(APP_MUTEX_NAME);
+    let _ = SHUTDOWN_FLAG.set(shutdown.clone());
+    let _msg_wnd = create_shutdown_window();
+
     let menu = Menu::new();
     let open_item = MenuItem::new("Open ESP32 Web UI", true, None);
     let status_item = MenuItem::new("ESP32: Searching...", false, None);
@@ -258,13 +423,47 @@ pub fn run_tray_loop(
         &exit_item,
     ]);
 
-    let tray = TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        .with_menu_on_left_click(false)
-        .with_tooltip("ESP32 Hardware Monitor")
-        .with_icon(load_tray_icon())
-        .build()
-        .expect("build system tray icon");
+    let icon = load_tray_icon();
+    let mut tray = None;
+    for attempt in 1..=10 {
+        match TrayIconBuilder::new()
+            .with_menu(Box::new(menu.clone()))
+            .with_menu_on_left_click(false)
+            .with_tooltip("ESP32 Hardware Monitor")
+            .with_icon(icon.clone())
+            .build()
+        {
+            Ok(t) => {
+                tray = Some(t);
+                break;
+            }
+            Err(e) => {
+                tracing::warn!("tray icon build failed (attempt {attempt}/10): {e}");
+                if shutdown.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    }
+
+    let Some(tray) = tray else {
+        tracing::warn!("continuing headless without system tray icon");
+        while !shutdown.load(Ordering::Relaxed) {
+            unsafe {
+                let mut msg: MSG = std::mem::zeroed();
+                while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    if msg.message == WM_CLOSE || msg.message == WM_QUERYENDSESSION || msg.message == WM_ENDSESSION {
+                        shutdown.store(true, Ordering::Relaxed);
+                    }
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        return;
+    };
 
     let menu_rx = MenuEvent::receiver();
     let tray_rx = TrayIconEvent::receiver();
@@ -276,6 +475,9 @@ pub fn run_tray_loop(
         unsafe {
             let mut msg: MSG = std::mem::zeroed();
             while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if msg.message == WM_CLOSE || msg.message == WM_QUERYENDSESSION || msg.message == WM_ENDSESSION {
+                    shutdown.store(true, Ordering::Relaxed);
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -389,5 +591,45 @@ mod tests {
         assert!(should_open_browser(&mut last_open, t0));
         assert!(!should_open_browser(&mut last_open, t0 + Duration::from_millis(100)));
         assert!(should_open_browser(&mut last_open, t0 + Duration::from_millis(500)));
+    }
+
+    #[test]
+    fn reconcile_startup_task_handles_all_states() {
+        // Disabled in config: no check, no save
+        let mut cfg = AppConfig { run_on_startup: false, ..AppConfig::default() };
+        assert!(!reconcile_startup_task_with(&mut cfg, || panic!("should not check"), || Ok(())));
+
+        // Enabled and task exists: no save
+        let mut cfg = AppConfig { run_on_startup: true, ..AppConfig::default() };
+        assert!(!reconcile_startup_task_with(&mut cfg, || Ok(true), || panic!("should not register")));
+        assert!(cfg.run_on_startup);
+
+        // Enabled, task missing, re-register succeeds: stays true, no save
+        let mut cfg = AppConfig { run_on_startup: true, ..AppConfig::default() };
+        let mut registered = false;
+        assert!(!reconcile_startup_task_with(&mut cfg, || Ok(false), || {
+            registered = true;
+            Ok(())
+        }));
+        assert!(registered);
+        assert!(cfg.run_on_startup);
+
+        // Enabled, task missing, re-register fails: flips false and requests save
+        let mut cfg = AppConfig { run_on_startup: true, ..AppConfig::default() };
+        assert!(reconcile_startup_task_with(
+            &mut cfg,
+            || Ok(false),
+            || Err("access denied".into()),
+        ));
+        assert!(!cfg.run_on_startup);
+
+        // Transient check error: keeps run_on_startup=true and does not overwrite config
+        let mut cfg = AppConfig { run_on_startup: true, ..AppConfig::default() };
+        assert!(!reconcile_startup_task_with(
+            &mut cfg,
+            || Err("COM error".into()),
+            || panic!("should not register"),
+        ));
+        assert!(cfg.run_on_startup);
     }
 }
