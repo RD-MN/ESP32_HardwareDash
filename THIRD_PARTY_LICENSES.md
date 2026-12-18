@@ -42,7 +42,7 @@
 
 | Component | Purpose | License |
 | :--- | :--- | :--- |
-| [Preact](https://preactjs.com/) & `@preact/preset-vite` | UI components & hooks | **MIT** |
+| [Preact](https://preactjs.com/) | UI components & hooks | **MIT** |
 | [Vite](https://vitejs.dev/) | Frontend bundler | **MIT** |
 | [TypeScript](https://www.typescriptlang.org/) | Static type checking | **Apache-2.0** |
 | [Inno Setup 6](https://jrsoftware.org/isinfo.php) | Windows installer compiler (`ISCC.exe`) | **Inno Setup License** |
