@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.2] - 2026-12-18
+
+### Security
+- **Sidecar & Dependency Pinning:** Locked `LibreHardwareMonitorLib` to `0.9.6` with `packages.lock.json`, and restricted release `lhm-bridge.exe` lookup strictly to `<exe_dir>` (ignoring `LHM_BRIDGE_PATH`, CWD probes, and `PATH` fallbacks).
+- **Web Auth, CSRF & DNS Rebinding Protection:** Required a `4–8` digit `LAN PIN` whenever `Allow LAN` is enabled, redacted raw `lan_pin` from `GET/PUT /api/config` (`lan_pin_set: bool`), added `Host` and `Origin` validation on `/ws` and mutating routes, required `X-Requested-With: esp32-hwm` on mutating endpoints, restricted `?pin=` strictly to `/ws`, added per-IP PIN rate limiting (`5` failures → `60s` lockout, `429`), and switched SD downloads to authenticated `Blob` fetches.
+- **Layout & Config Validation:** Replaced unchecked `i32` bounds math in `validate_layout` with `checked_add`, validated colors/lengths/ranges/thresholds, validated `com_port`, `net_unit`, `slot_mappings`, and `pinned_sensors`, and backed up corrupt/migrated `config.json` to `config.json.bak`.
+- **Strict Serial Framing & CRC-8:** Verified `,"crc":<u8>}` strictly as the final JSON property (blocking trailing unauthenticated fields), required CRC-8 on `sd_wipe` and `layout_reset`, and woke the backlight only after command/CRC validation.
+
+### Fixed
+- **Host Concurrency & Lifecycle:** Added `shutdown_tx` watch shutdown for WebSocket handlers and joined the serial worker on exit; made `save_config` atomic via `SAVE_LOCK` + `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`; wrapped blocking COM/disk/port calls in `spawn_blocking`; copied RTSS shared memory via `std::ptr::read_unaligned`; added `ESP32HardwareMonitorV2Mutex`, hidden `WM_CLOSE`/`WM_QUERYENDSESSION` window, tray build retry, and `explorer.exe` browser launch.
+- **Serial & Bridge Resilience:** Added bounded `read_line_bounded`, non-USB port fallback + `15s` probe cooldown, `try_clone` failure handling, `0`-byte `sd_chunk` rejection, `ScrMsg` forwarding during SD transfers, `lhm-bridge` fast-mode filtering, clamped speed conversions, GB→MB `SensorType.Data` scaling, and `PollComputer` error catching.
+- **Firmware Hardware & Storage:** Added `rx_overflow_` recovery + `4096 B` / `4`-frame poll cap; blocked `.`/hidden SD filenames and checked `isDirectory()`/`seek()`; added LittleFS `measureJson` checks + `.bak` fallback; fixed XPT2046 `24`-clock BUSY bit framing; capped SD quota to `85%` of card size with sparse-gap rescan and safe partial-flush retry; guarded `NaN`/`Inf` casts, OOM (`LV_USE_ASSERT_MALLOC 0`), clock `--:--` until synced, Screen 2 overflow/scroll reset, and `49.7`-day `millis()` rollover latch while `OFF`.
+- **Web UI State & Races:** Synced `EditorTab` via `layoutRev`, cleared preview debounce on save/reset, cleaned up drag listeners on unmount, avoided stale drag closures, generated collision-free widget IDs, bounded numeric settings inputs, paginated `Log Viewer` (`200` rows/page) with list `AbortController`, validated WS payloads, used `Object.hasOwn`/null-prototype maps, and handled pin/clipboard failures cleanly.
+
+### Added & Changed
+- Added native Unity firmware tests (`firmware/test/test_core/test_main.cpp`) wired into CI (`pio test -d firmware -e native`), exact `lib_deps` pins + `-Wall -Wextra`, strengthened `tools/test_assets_and_schemas.py`, preserved JPEG quality in `tools/gen_backgrounds.py`, aligned `web/package-lock.json` to `2.0.2`, bundled `LICENSE` and `THIRD_PARTY_LICENSES.md` in all release packages, updated Inno Setup `AppMutex`/`shellexec`, and updated `tools/build_release.ps1` with full checks and `SHA256SUMS.txt`.
+
 ## [2.0.1] - 2026-12-18
 
 ### Fixed

@@ -25,6 +25,10 @@ def test_backgrounds() -> None:
         with Image.open(jpg) as im:
             assert im.size == (320, 240), f"{jpg} size {im.size} != (320, 240)"
 
+        web_jpg = REPO_ROOT / "web" / "public" / "backgrounds" / f"{name}.jpg"
+        assert web_jpg.exists(), f"Missing {web_jpg}"
+        assert web_jpg.read_bytes() == jpg.read_bytes(), f"{web_jpg} differs from {jpg}"
+
         c_file = REPO_ROOT / "firmware" / "src" / "assets" / f"bg_{name}.c"
         text = c_file.read_text(encoding="utf-8")
         assert f"bg_{name}_map[153600]" in text
@@ -39,6 +43,12 @@ def test_default_layout_seed() -> None:
     m = re.search(r'R"JSON\((.*?)\)JSON"', cpp, re.DOTALL)
     assert m, "Could not locate DEFAULT_LAYOUT_JSON in storage_manager.cpp"
     layout = json.loads(m.group(1))
+
+    rs = (REPO_ROOT / "host" / "src" / "protocol.rs").read_text(encoding="utf-8")
+    rm = re.search(r'pub fn default_v1_layout\(\) -> Layout \{.*?r##"(.*?)"##', rs, re.DOTALL)
+    assert rm, "Could not locate default_v1_layout() JSON in host/src/protocol.rs"
+    rust_layout = json.loads(rm.group(1))
+    assert layout == rust_layout, "Firmware DEFAULT_LAYOUT_JSON and Rust default_v1_layout() differ"
 
     assert layout["bg"] in ("none", "slate", "obsidian_gold")
     widgets = layout["widgets"]
@@ -58,7 +68,7 @@ def test_crc8_vectors() -> None:
     assert crc8_maxim(b"") == 0x00
     assert crc8_maxim(b"123456789") == 0xA1
     sample = b'{"t":"scr","id":2}'
-    assert 0 <= crc8_maxim(sample) <= 255
+    assert crc8_maxim(sample) == 0x1E
 
 
 if __name__ == "__main__":

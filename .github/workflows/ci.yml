@@ -68,4 +68,5 @@ jobs:
           python-version: "3.12"
       - run: pip install pillow platformio
       - run: python tools/test_assets_and_schemas.py
+      - run: pio test -d firmware -e native
       - run: pio run -d firmware -e esp32_2432s028r
