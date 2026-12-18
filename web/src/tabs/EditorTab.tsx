@@ -4,6 +4,7 @@ import type { BgPreset, FontSize, Layout, Screen3Data, TextAlign, Widget, Widget
 
 interface Props {
   layout: Layout;
+  layoutRev: number;
   s1Data: Record<string, string | number>;
   s3Data: Screen3Data;
   sparkHistories: Record<string, number[]>;
@@ -25,6 +26,7 @@ function snap(v: number, grid: number): number {
 
 export function EditorTab({
   layout,
+  layoutRev,
   s1Data,
   s3Data,
   sparkHistories,
@@ -41,7 +43,8 @@ export function EditorTab({
   const [hostWidth, setHostWidth] = useState<number>(640);
   const canvasHostRef = useRef<HTMLDivElement>(null);
   const debounceRef = useRef<number | null>(null);
-  const lastVerRef = useRef<number>(layout.ver);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const idCounterRef = useRef<number>(0);
 
   useEffect(() => {
     const el = canvasHostRef.current;
@@ -58,18 +61,24 @@ export function EditorTab({
   useEffect(() => {
     return () => {
       if (debounceRef.current !== null) clearTimeout(debounceRef.current);
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
     };
   }, []);
 
   const canvasScale = Math.max(0.5, Math.min(2, hostWidth / 320));
 
   useEffect(() => {
-    // Only reset draft when layout version changes externally (e.g. Reset Default), not on local previews
-    if (layout.ver !== lastVerRef.current) {
-      lastVerRef.current = layout.ver;
-      setDraft(layout);
+    // Sync draft only when host-authoritative layout revision changes (load / save / reset)
+    if (debounceRef.current !== null) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
     }
-  }, [layout]);
+    setDraft(layout);
+    setSelectedId((prev) =>
+      prev && layout.widgets.some((w) => w.id === prev) ? prev : (layout.widgets[0]?.id ?? null)
+    );
+  }, [layoutRev]);
 
   const parseNumInput = (raw: string, onValid: (n: number) => void) => {
     if (raw.trim() === '') return;
@@ -77,30 +86,41 @@ export function EditorTab({
     if (Number.isFinite(n)) onValid(n);
   };
 
-  const pushDraft = (next: Layout) => {
-    lastVerRef.current = next.ver;
-    setDraft(next);
+  const schedulePreview = (next: Layout) => {
     if (debounceRef.current !== null) clearTimeout(debounceRef.current);
-    debounceRef.current = window.setTimeout(() => onLivePreview(next), 150);
+    debounceRef.current = window.setTimeout(() => {
+      debounceRef.current = null;
+      onLivePreview(next);
+    }, 150);
+  };
+
+  const pushDraft = (next: Layout) => {
+    setDraft(next);
+    schedulePreview(next);
   };
 
   const selected = draft.widgets.find((w) => w.id === selectedId) ?? null;
 
   const updateWidget = (id: string, patch: Partial<Widget>) => {
-    const nextWidgets = draft.widgets.map((w) => {
-      if (w.id !== id) return w;
-      const merged = { ...w, ...patch };
-      merged.w = clamp(merged.w, 8, 320);
-      merged.h = clamp(merged.h, 8, 226);
-      merged.x = clamp(merged.x, 0, 320 - merged.w);
-      merged.y = clamp(merged.y, 0, 226 - merged.h);
-      return merged;
+    setDraft((prev) => {
+      const nextWidgets = prev.widgets.map((w) => {
+        if (w.id !== id) return w;
+        const merged = { ...w, ...patch };
+        merged.w = clamp(merged.w, 8, 320);
+        merged.h = clamp(merged.h, 8, 226);
+        merged.x = clamp(merged.x, 0, 320 - merged.w);
+        merged.y = clamp(merged.y, 0, 226 - merged.h);
+        return merged;
+      });
+      const next = { ...prev, widgets: nextWidgets };
+      schedulePreview(next);
+      return next;
     });
-    pushDraft({ ...draft, widgets: nextWidgets });
   };
 
   const onPointerDown = (e: PointerEvent, w: Widget, mode: 'move' | 'resize') => {
     e.preventDefault();
+    dragCleanupRef.current?.();
     setSelectedId(w.id);
     const startX = e.clientX;
     const startY = e.clientY;
@@ -124,13 +144,30 @@ export function EditorTab({
       }
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
     };
 
+    dragCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+  };
+
+  const uniqueWidgetId = (type: WidgetType, existing: Widget[]): string => {
+    let candidate = '';
+    do {
+      idCounterRef.current += 1;
+      const suffix =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID().slice(0, 8)
+          : `${Date.now().toString(36)}_${idCounterRef.current}`;
+      candidate = `w_${type}_${suffix}`;
+    } while (existing.some((w) => w.id === candidate));
+    return candidate;
   };
 
   const addWidget = (type: WidgetType) => {
@@ -138,7 +175,7 @@ export function EditorTab({
       setStatusMsg('Max 24 widgets reached');
       return;
     }
-    const id = `w_${type}_${Date.now().toString().slice(-4)}`;
+    const id = uniqueWidgetId(type, draft.widgets);
     const base: Widget = {
       id,
       type,
@@ -165,12 +202,32 @@ export function EditorTab({
     pushDraft({ ...draft, ver: draft.ver + 1, widgets: remaining });
   };
 
+  const handleReset = async () => {
+    if (debounceRef.current !== null) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    setSaving(true);
+    setStatusMsg(null);
+    try {
+      await onResetLayout();
+      setStatusMsg('Reset to default layout');
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Reset failed');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const saveToDevice = async () => {
+    if (debounceRef.current !== null) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
     setSaving(true);
     setStatusMsg(null);
     try {
       const saved = { ...draft, ver: draft.ver + 1 };
-      lastVerRef.current = saved.ver;
       await onSaveLayout(saved);
       setDraft(saved);
       setStatusMsg('Saved to ESP32 flash');
@@ -224,7 +281,7 @@ export function EditorTab({
                 <option value={8}>8 px</option>
               </select>
             </label>
-            <button type="button" class="btn" onClick={onResetLayout}>Reset Default</button>
+            <button type="button" class="btn" disabled={saving} onClick={handleReset}>Reset Default</button>
             <button type="button" class="btn primary" disabled={saving} onClick={saveToDevice}>
               {saving ? 'Saving...' : 'Save to ESP32'}
             </button>

@@ -22,10 +22,25 @@ export function SettingsTab({ config, ports, nics, onSaveConfig }: Props) {
     setDraft(config);
   }, [config]);
 
+  const parseBoundedInt = (raw: string, min: number, max: number, onValid: (n: number) => void) => {
+    if (raw.trim() === '') return;
+    const n = Math.trunc(Number(raw));
+    if (Number.isFinite(n)) onValid(Math.max(min, Math.min(max, n)));
+  };
+
   const save = async () => {
     setMsg(null);
+    const pin = (draft.lan_pin ?? '').trim();
+    if (pin && !/^\d{4,8}$/.test(pin)) {
+      setMsg('LAN PIN must be 4–8 digits');
+      return;
+    }
+    if (draft.lan_enabled && !pin && !config.lan_pin_set) {
+      setMsg('LAN PIN (4–8 digits) is required when Allow LAN is enabled');
+      return;
+    }
     try {
-      await onSaveConfig(draft);
+      await onSaveConfig({ ...draft, lan_pin: pin ? pin : null });
       setMsg('Settings saved & synced');
     } catch (err) {
       setMsg(err instanceof Error ? err.message : 'Save failed');
@@ -166,16 +181,28 @@ export function SettingsTab({ config, ports, nics, onSaveConfig }: Props) {
               <label>Dim Timeout (sec)</label>
               <input
                 type="number"
+                min={0}
+                max={65535}
                 value={draft.dim_sec}
-                onInput={(e) => setDraft({ ...draft, dim_sec: Number((e.target as HTMLInputElement).value) })}
+                onInput={(e) =>
+                  parseBoundedInt((e.target as HTMLInputElement).value, 0, 65535, (n) =>
+                    setDraft({ ...draft, dim_sec: n })
+                  )
+                }
               />
             </div>
             <div class="field">
               <label>Off Timeout (sec)</label>
               <input
                 type="number"
+                min={0}
+                max={65535}
                 value={draft.off_sec}
-                onInput={(e) => setDraft({ ...draft, off_sec: Number((e.target as HTMLInputElement).value) })}
+                onInput={(e) =>
+                  parseBoundedInt((e.target as HTMLInputElement).value, 0, 65535, (n) =>
+                    setDraft({ ...draft, off_sec: n })
+                  )
+                }
               />
             </div>
             <div class="field">
@@ -205,8 +232,14 @@ export function SettingsTab({ config, ports, nics, onSaveConfig }: Props) {
               <label>SD Log Interval (sec)</label>
               <input
                 type="number"
+                min={0}
+                max={65535}
                 value={draft.sd_sec}
-                onInput={(e) => setDraft({ ...draft, sd_sec: Number((e.target as HTMLInputElement).value) })}
+                onInput={(e) =>
+                  parseBoundedInt((e.target as HTMLInputElement).value, 0, 65535, (n) =>
+                    setDraft({ ...draft, sd_sec: n })
+                  )
+                }
               />
             </div>
             <div class="field">
@@ -227,7 +260,7 @@ export function SettingsTab({ config, ports, nics, onSaveConfig }: Props) {
               <label>LAN PIN (4–8 digits)</label>
               <input
                 type="password"
-                placeholder="Optional PIN"
+                placeholder={config.lan_pin_set ? 'PIN set (leave blank to keep)' : '4–8 digits (required for LAN)'}
                 value={draft.lan_pin ?? ''}
                 onInput={(e) =>
                   setDraft({ ...draft, lan_pin: (e.target as HTMLInputElement).value || null })

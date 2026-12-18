@@ -23,7 +23,8 @@ export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }:
   const [tree, setTree] = useState<HardwareNode[]>([]);
   const [search, setSearch] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const statsRef = useRef<Record<string, { min: number; max: number }>>({});
+  const [actionErr, setActionErr] = useState<string | null>(null);
+  const statsRef = useRef<Record<string, { min: number; max: number }>>(Object.create(null));
 
   useEffect(() => {
     onSubscribeAll(true);
@@ -47,10 +48,10 @@ export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }:
 
   // Update min/max tracker
   for (const [k, v] of Object.entries(liveValues)) {
-    const cur = statsRef.current[k];
-    if (!cur) {
+    if (!Object.hasOwn(statsRef.current, k)) {
       statsRef.current[k] = { min: v, max: v };
     } else {
+      const cur = statsRef.current[k];
       if (v < cur.min) cur.min = v;
       if (v > cur.max) cur.max = v;
     }
@@ -60,23 +61,36 @@ export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }:
   const q = search.trim().toLowerCase();
 
   const togglePin = async (key: string, label: string, unit: string) => {
+    setActionErr(null);
     let next: PinnedSensor[];
     if (pinnedSet.has(key)) {
       next = config.pinned_sensors.filter((p) => p.key !== key);
     } else {
       if (config.pinned_sensors.length >= 24) {
-        alert('Screen 2 supports up to 24 pinned sensors.');
+        setActionErr('Screen 2 supports up to 24 pinned sensors.');
         return;
       }
       next = [...config.pinned_sensors, { key, label, unit }];
     }
-    await onSaveConfig({ ...config, pinned_sensors: next });
+    try {
+      await onSaveConfig({ ...config, pinned_sensors: next });
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : 'Failed to update pinned sensors');
+    }
   };
 
-  const copyKey = (key: string) => {
-    navigator.clipboard?.writeText(key);
-    setCopiedKey(key);
-    window.setTimeout(() => setCopiedKey(null), 1200);
+  const copyKey = async (key: string) => {
+    setActionErr(null);
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard unavailable in this browser context');
+      }
+      await navigator.clipboard.writeText(key);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(null), 1200);
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : 'Failed to copy sensor key');
+    }
   };
 
   return (
@@ -84,6 +98,7 @@ export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }:
       <div class="card-title">
         <span>All Hardware Sensors (LibreHardwareMonitor)</span>
         <div class="row">
+          {actionErr && <span class="pill" style={{ color: 'var(--red)' }}>{actionErr}</span>}
           <span class="pill">Pinned to Screen 2: {config.pinned_sensors.length}/24</span>
           <input
             type="search"
@@ -131,8 +146,10 @@ export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }:
                   </thead>
                   <tbody>
                     {sensors.map((s) => {
-                      const val = liveValues[s.key] ?? s.val;
-                      const st = statsRef.current[s.key] ?? { min: val, max: val };
+                      const val = Object.hasOwn(liveValues, s.key) ? liveValues[s.key] : s.val;
+                      const st = Object.hasOwn(statsRef.current, s.key)
+                        ? statsRef.current[s.key]
+                        : { min: val, max: val };
                       const isPinned = pinnedSet.has(s.key);
                       return (
                         <tr key={s.key}>

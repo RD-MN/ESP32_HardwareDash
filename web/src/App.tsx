@@ -19,6 +19,7 @@ export function App() {
   const [pinError, setPinError] = useState<string | null>(null);
 
   const [config, setConfig] = useState<AppConfig | null>(null);
+  const [layoutRev, setLayoutRev] = useState(0);
   const [device, setDevice] = useState<DeviceStatus>({
     connected: false,
     port: null,
@@ -37,13 +38,14 @@ export function App() {
   const [s3Data, setS3Data] = useState<Screen3Data>(EMPTY_S3);
   const [downHist, setDownHist] = useState<number[]>([]);
   const [upHist, setUpHist] = useState<number[]>([]);
-  const sparkHistRef = useRef<Record<string, number[]>>({});
+  const sparkHistRef = useRef<Record<string, number[]>>(Object.create(null));
   const wsRef = useRef<ReturnType<typeof createWsClient> | null>(null);
 
   const loadBootstrap = useCallback(async () => {
     try {
       const [cfg, st] = await Promise.all([api.getConfig(), api.status()]);
       setConfig(cfg);
+      setLayoutRev((r) => r + 1);
       setDevice(st.device);
       setPorts(st.ports);
       setNics(st.nics);
@@ -88,23 +90,35 @@ export function App() {
       return;
     }
     const client = createWsClient((raw) => {
-      const ev = raw as WsEvent;
-      if (ev.t === 'status') {
-        setDevice(ev);
-      } else if (ev.t === 'screen') {
-        setDevice((prev) => ({ ...prev, active_screen: ev.id }));
-      } else if (ev.t === 'telemetry') {
+      if (!raw || typeof raw !== 'object') return;
+      const ev = raw as Partial<WsEvent>;
+      if (ev.t === 'status' && typeof ev.connected === 'boolean') {
+        setDevice(ev as DeviceStatus);
+      } else if (ev.t === 'screen' && typeof ev.id === 'number') {
+        setDevice((prev) => ({ ...prev, active_screen: ev.id as number }));
+      } else if (
+        ev.t === 'telemetry' &&
+        ev.values &&
+        typeof ev.values === 'object' &&
+        ev.s1 &&
+        typeof ev.s1 === 'object' &&
+        Array.isArray(ev.s2) &&
+        ev.s3 &&
+        typeof ev.s3 === 'object'
+      ) {
         setLiveValues(ev.values);
         setS1Data(ev.s1);
         setS2Rows(ev.s2);
         setS3Data(ev.s3);
-        setDevice((prev) => ({ ...prev, active_screen: ev.scr }));
-        setDownHist((prev) => [...prev.slice(-59), ev.s3.down]);
-        setUpHist((prev) => [...prev.slice(-59), ev.s3.up]);
+        if (typeof ev.scr === 'number') {
+          setDevice((prev) => ({ ...prev, active_screen: ev.scr as number }));
+        }
+        setDownHist((prev) => [...prev.slice(-59), ev.s3!.down]);
+        setUpHist((prev) => [...prev.slice(-59), ev.s3!.up]);
 
         for (const [k, v] of Object.entries(ev.s1)) {
-          if (typeof v === 'number') {
-            const arr = sparkHistRef.current[k] ?? [];
+          if (typeof v === 'number' && Number.isFinite(v)) {
+            const arr = Object.hasOwn(sparkHistRef.current, k) ? sparkHistRef.current[k] : [];
             sparkHistRef.current[k] = [...arr.slice(-29), v];
           }
         }
@@ -119,7 +133,11 @@ export function App() {
 
   const handleSwitchScreen = async (id: number) => {
     setDevice((prev) => ({ ...prev, active_screen: id }));
-    wsRef.current?.send({ t: 'scr', id });
+    if (wsOpen && wsRef.current) {
+      wsRef.current.send({ t: 'scr', id });
+    } else {
+      api.switchScreen(id).catch(() => {});
+    }
   };
 
   const handleSubscribeAll = useCallback((en: boolean) => {
@@ -134,11 +152,13 @@ export function App() {
   const handleSaveLayout = async (layout: Layout) => {
     const saved = await api.putLayout(layout);
     setConfig((prev) => (prev ? { ...prev, layout: saved } : prev));
+    setLayoutRev((r) => r + 1);
   };
 
   const handleResetLayout = async () => {
     const def = await api.resetLayout();
     setConfig((prev) => (prev ? { ...prev, layout: def } : prev));
+    setLayoutRev((r) => r + 1);
   };
 
   const handleSaveConfig = async (next: AppConfig) => {
@@ -234,6 +254,7 @@ export function App() {
           {tab === 'editor' && (
             <EditorTab
               layout={config.layout}
+              layoutRev={layoutRev}
               s1Data={s1Data}
               s3Data={s3Data}
               sparkHistories={sparkHistRef.current}

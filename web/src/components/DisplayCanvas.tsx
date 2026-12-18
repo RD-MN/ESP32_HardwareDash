@@ -77,7 +77,7 @@ function renderWidget(
   s1Data: Record<string, string | number>,
   sparkHistories: Record<string, number[]>
 ): JSX.Element {
-  const raw = w.sensor ? s1Data[w.sensor] : undefined;
+  const raw = w.sensor && Object.hasOwn(s1Data, w.sensor) ? s1Data[w.sensor] : undefined;
   const fval = typeof raw === 'number' ? raw : parseFloat(String(raw ?? '0')) || 0;
   const col = resolveThresholdColor(w, fval);
   const min = w.min ?? 0;
@@ -169,7 +169,8 @@ function renderWidget(
   }
 
   if (w.type === 'sparkline') {
-    const pts = sparkHistories[w.sensor ?? ''] ?? [0, 0];
+    const key = w.sensor ?? '';
+    const pts = Object.hasOwn(sparkHistories, key) ? sparkHistories[key] : [0, 0];
     const coords = pts
       .map((v, i) => {
         const px = (i / Math.max(1, pts.length - 1)) * w.w;
