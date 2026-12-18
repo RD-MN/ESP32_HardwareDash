@@ -10,6 +10,12 @@ fn main() {
     if target_os == "windows" && profile == "release" {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("../assets/icon.ico");
+        res.set("ProductName", "ESP32 Hardware Monitor");
+        res.set("FileDescription", "ESP32 Hardware Monitor Host Daemon");
+        res.set("CompanyName", "RD-MN");
+        res.set("LegalCopyright", "Copyright (c) 2026 RD-MN (MIT License)");
+        res.set("OriginalFilename", "esp32-hwm-host.exe");
+        res.set("InternalName", "esp32-hwm-host");
         res.set_manifest(
             r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <application xmlns="urn:schemas-microsoft-com:asm.v3">

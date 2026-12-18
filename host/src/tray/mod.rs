@@ -1,20 +1,32 @@
 use crate::config::{save_config, AppConfig};
 use crate::serial::DeviceStatus;
-use std::os::windows::process::CommandExt;
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use windows::core::{Interface, BSTR};
+use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, VARIANT_FALSE, VARIANT_TRUE};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::System::TaskScheduler::{
+    IExecAction, ITaskDefinition, ITaskFolder, ITaskService, TaskScheduler, TASK_ACTION_EXEC,
+    TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_HIGHEST,
+    TASK_TRIGGER_LOGON,
+};
+use windows::Win32::System::Variant::VARIANT;
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetSystemMetrics, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, SM_CXSMICON,
-    SM_CYSMICON,
+    SM_CYSMICON, SW_SHOWNORMAL,
 };
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const TASK_NAME: &str = "ESP32HWM_V2_AutoStart";
 const OPEN_DEBOUNCE: Duration = Duration::from_millis(500);
 
@@ -26,49 +38,122 @@ fn should_open_browser(last_open: &mut Option<Instant>, now: Instant) -> bool {
     true
 }
 
-pub fn set_run_on_startup(enable: bool) -> Result<(), String> {
-    if enable {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let tr = format!("\"{}\"", exe.display());
-        let out = Command::new("schtasks")
-            .args([
-                "/create",
-                "/tn",
-                TASK_NAME,
-                "/tr",
-                &tr,
-                "/sc",
-                "onlogon",
-                "/rl",
-                "highest",
-                "/f",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-        }
-    } else {
-        let out = Command::new("schtasks")
-            .args(["/delete", "/tn", TASK_NAME, "/f"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| e.to_string())?;
-        // Ignore "cannot find the file specified" when deleting a non-existent task
-        if !out.status.success() && out.status.code() != Some(1) {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+struct ComGuard {
+    should_uninit: bool,
+}
+
+impl ComGuard {
+    fn init() -> Result<Self, String> {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if hr.is_ok() {
+            Ok(Self { should_uninit: true })
+        } else if hr == RPC_E_CHANGED_MODE {
+            Ok(Self { should_uninit: false })
+        } else {
+            Err(format!("CoInitializeEx failed: {hr:?}"))
         }
     }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+pub fn set_run_on_startup(enable: bool) -> Result<(), String> {
+    let _com = ComGuard::init()?;
+    let empty = VARIANT::default();
+
+    let service: ITaskService =
+        unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("TaskScheduler COM init failed: {e}"))?;
+    unsafe { service.Connect(&empty, &empty, &empty, &empty) }
+        .map_err(|e| format!("TaskScheduler connect failed: {e}"))?;
+
+    let root_path = BSTR::from("\\");
+    let folder: ITaskFolder =
+        unsafe { service.GetFolder(&root_path) }.map_err(|e| format!("GetFolder failed: {e}"))?;
+    let task_name = BSTR::from(TASK_NAME);
+
+    if !enable {
+        if let Err(e) = unsafe { folder.DeleteTask(&task_name, 0) } {
+            let code = e.code().0 as u32;
+            // Ignore ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND when task does not exist
+            if code != 0x8007_0002 && code != 0x8007_0003 {
+                return Err(format!("DeleteTask failed: {e}"));
+            }
+        }
+        return Ok(());
+    }
+
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let task: ITaskDefinition =
+        unsafe { service.NewTask(0) }.map_err(|e| format!("NewTask failed: {e}"))?;
+
+    let reg = unsafe { task.RegistrationInfo() }.map_err(|e| e.to_string())?;
+    unsafe { reg.SetAuthor(&BSTR::from("RD-MN")) }.map_err(|e| e.to_string())?;
+    unsafe { reg.SetDescription(&BSTR::from("Starts ESP32 Hardware Monitor host daemon at Windows logon")) }
+        .map_err(|e| e.to_string())?;
+
+    let principal = unsafe { task.Principal() }.map_err(|e| e.to_string())?;
+    unsafe { principal.SetLogonType(TASK_LOGON_INTERACTIVE_TOKEN) }.map_err(|e| e.to_string())?;
+    unsafe { principal.SetRunLevel(TASK_RUNLEVEL_HIGHEST) }.map_err(|e| e.to_string())?;
+
+    let settings = unsafe { task.Settings() }.map_err(|e| e.to_string())?;
+    unsafe { settings.SetStartWhenAvailable(VARIANT_TRUE) }.map_err(|e| e.to_string())?;
+    unsafe { settings.SetDisallowStartIfOnBatteries(VARIANT_FALSE) }.map_err(|e| e.to_string())?;
+    unsafe { settings.SetStopIfGoingOnBatteries(VARIANT_FALSE) }.map_err(|e| e.to_string())?;
+    unsafe { settings.SetExecutionTimeLimit(&BSTR::from("PT0S")) }.map_err(|e| e.to_string())?;
+
+    let triggers = unsafe { task.Triggers() }.map_err(|e| e.to_string())?;
+    let trigger = unsafe { triggers.Create(TASK_TRIGGER_LOGON) }.map_err(|e| e.to_string())?;
+    unsafe { trigger.SetEnabled(VARIANT_TRUE) }.map_err(|e| e.to_string())?;
+
+    let actions = unsafe { task.Actions() }.map_err(|e| e.to_string())?;
+    let raw_action = unsafe { actions.Create(TASK_ACTION_EXEC) }.map_err(|e| e.to_string())?;
+    let exec_action: IExecAction = raw_action.cast().map_err(|e| e.to_string())?;
+    unsafe { exec_action.SetPath(&BSTR::from(exe.to_string_lossy().as_ref())) }
+        .map_err(|e| e.to_string())?;
+    if let Some(dir) = exe.parent() {
+        unsafe { exec_action.SetWorkingDirectory(&BSTR::from(dir.to_string_lossy().as_ref())) }
+            .map_err(|e| e.to_string())?;
+    }
+
+    unsafe {
+        folder.RegisterTaskDefinition(
+            &task_name,
+            &task,
+            TASK_CREATE_OR_UPDATE.0,
+            &empty,
+            &empty,
+            TASK_LOGON_INTERACTIVE_TOKEN,
+            &empty,
+        )
+    }
+    .map_err(|e| format!("RegisterTaskDefinition failed: {e}"))?;
+
     Ok(())
 }
 
 pub fn open_dashboard_in_browser(port: u16) {
-    let url = format!("http://127.0.0.1:{port}");
-    let _ = Command::new("cmd")
-        .args(["/C", "start", "", &url])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
+    let verb: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+    let url: Vec<u16> = OsStr::new(&format!("http://127.0.0.1:{port}"))
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            url.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        );
+    }
 }
 
 /// Extract the best-matching single frame from a multi-size ICO into a valid 1-entry ICO.
