@@ -93,7 +93,8 @@ fn main() {
 
     let headless = std::env::args().any(|a| a == "--headless");
     let cfg_path = resolve_config_path();
-    let cfg_val = load_config(&cfg_path);
+    let mut cfg_val = load_config(&cfg_path);
+    tray::reconcile_startup_task(&cfg_path, &mut cfg_val);
     let allow_lan = cfg_val.lan_enabled
         && cfg_val
             .lan_pin

@@ -16,8 +16,8 @@ use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::TaskScheduler::{
-    IExecAction, ITaskDefinition, ITaskFolder, ITaskService, TaskScheduler, TASK_ACTION_EXEC,
-    TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_HIGHEST,
+    IExecAction, ILogonTrigger, ITaskDefinition, ITaskFolder, ITaskService, TaskScheduler,
+    TASK_ACTION_EXEC, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_HIGHEST,
     TASK_TRIGGER_LOGON,
 };
 use windows::Win32::System::Variant::VARIANT;
@@ -201,6 +201,8 @@ pub fn set_run_on_startup(enable: bool) -> Result<(), String> {
     let triggers = unsafe { task.Triggers() }.map_err(|e| e.to_string())?;
     let trigger = unsafe { triggers.Create(TASK_TRIGGER_LOGON) }.map_err(|e| e.to_string())?;
     unsafe { trigger.SetEnabled(VARIANT_TRUE) }.map_err(|e| e.to_string())?;
+    let logon_trigger: ILogonTrigger = trigger.cast().map_err(|e| e.to_string())?;
+    unsafe { logon_trigger.SetDelay(&BSTR::from("PT5S")) }.map_err(|e| e.to_string())?;
 
     let actions = unsafe { task.Actions() }.map_err(|e| e.to_string())?;
     let raw_action = unsafe { actions.Create(TASK_ACTION_EXEC) }.map_err(|e| e.to_string())?;
@@ -226,6 +228,73 @@ pub fn set_run_on_startup(enable: bool) -> Result<(), String> {
     .map_err(|e| format!("RegisterTaskDefinition failed: {e}"))?;
 
     Ok(())
+}
+
+pub fn task_exists() -> Result<bool, String> {
+    let _com = ComGuard::init()?;
+    let empty = VARIANT::default();
+
+    let service: ITaskService =
+        unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("TaskScheduler COM init failed: {e}"))?;
+    unsafe { service.Connect(&empty, &empty, &empty, &empty) }
+        .map_err(|e| format!("TaskScheduler connect failed: {e}"))?;
+
+    let root_path = BSTR::from("\\");
+    let folder: ITaskFolder =
+        unsafe { service.GetFolder(&root_path) }.map_err(|e| format!("GetFolder failed: {e}"))?;
+    let task_name = BSTR::from(TASK_NAME);
+
+    match unsafe { folder.GetTask(&task_name) } {
+        Ok(_) => Ok(true),
+        Err(e) => {
+            let code = e.code().0 as u32;
+            if code == 0x8007_0002 || code == 0x8007_0003 {
+                Ok(false)
+            } else {
+                Err(format!("GetTask failed: {e}"))
+            }
+        }
+    }
+}
+
+/// Returns `true` if `cfg.run_on_startup` was changed and must be persisted.
+fn reconcile_startup_task_with<F, R>(cfg: &mut AppConfig, check_exists: F, register: R) -> bool
+where
+    F: FnOnce() -> Result<bool, String>,
+    R: FnOnce() -> Result<(), String>,
+{
+    if !cfg.run_on_startup {
+        return false;
+    }
+    match check_exists() {
+        Ok(true) => false,
+        Ok(false) => {
+            tracing::warn!(
+                "scheduled task {TASK_NAME} missing while run_on_startup=true; re-registering"
+            );
+            if let Err(e) = register() {
+                tracing::warn!(
+                    "failed to re-register {TASK_NAME}: {e}; setting run_on_startup=false"
+                );
+                cfg.run_on_startup = false;
+                return true;
+            }
+            false
+        }
+        Err(e) => {
+            tracing::warn!("could not verify scheduled task {TASK_NAME}: {e}");
+            false
+        }
+    }
+}
+
+pub fn reconcile_startup_task(config_path: &std::path::Path, cfg: &mut AppConfig) {
+    if reconcile_startup_task_with(cfg, task_exists, || set_run_on_startup(true)) {
+        if let Err(e) = save_config(config_path, cfg) {
+            tracing::warn!("failed to save reconciled run_on_startup config: {e}");
+        }
+    }
 }
 
 pub fn open_dashboard_in_browser(port: u16) {
@@ -522,5 +591,45 @@ mod tests {
         assert!(should_open_browser(&mut last_open, t0));
         assert!(!should_open_browser(&mut last_open, t0 + Duration::from_millis(100)));
         assert!(should_open_browser(&mut last_open, t0 + Duration::from_millis(500)));
+    }
+
+    #[test]
+    fn reconcile_startup_task_handles_all_states() {
+        // Disabled in config: no check, no save
+        let mut cfg = AppConfig { run_on_startup: false, ..AppConfig::default() };
+        assert!(!reconcile_startup_task_with(&mut cfg, || panic!("should not check"), || Ok(())));
+
+        // Enabled and task exists: no save
+        let mut cfg = AppConfig { run_on_startup: true, ..AppConfig::default() };
+        assert!(!reconcile_startup_task_with(&mut cfg, || Ok(true), || panic!("should not register")));
+        assert!(cfg.run_on_startup);
+
+        // Enabled, task missing, re-register succeeds: stays true, no save
+        let mut cfg = AppConfig { run_on_startup: true, ..AppConfig::default() };
+        let mut registered = false;
+        assert!(!reconcile_startup_task_with(&mut cfg, || Ok(false), || {
+            registered = true;
+            Ok(())
+        }));
+        assert!(registered);
+        assert!(cfg.run_on_startup);
+
+        // Enabled, task missing, re-register fails: flips false and requests save
+        let mut cfg = AppConfig { run_on_startup: true, ..AppConfig::default() };
+        assert!(reconcile_startup_task_with(
+            &mut cfg,
+            || Ok(false),
+            || Err("access denied".into()),
+        ));
+        assert!(!cfg.run_on_startup);
+
+        // Transient check error: keeps run_on_startup=true and does not overwrite config
+        let mut cfg = AppConfig { run_on_startup: true, ..AppConfig::default() };
+        assert!(!reconcile_startup_task_with(
+            &mut cfg,
+            || Err("COM error".into()),
+            || panic!("should not register"),
+        ));
+        assert!(cfg.run_on_startup);
     }
 }
