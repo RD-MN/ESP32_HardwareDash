@@ -1,0 +1,42 @@
+name: Feature Request
+description: Propose an improvement or new feature for ESP32 Hardware Monitor.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Firmware (ESP32 / LVGL 9)
+        - Rust Host (esp32-hwm-host)
+        - Web UI (Preact)
+        - LHM Bridge (.NET 10)
+        - Packaging / Installer
+        - Documentation
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What problem or limitation does this address?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Behavior
+      description: Describe how you would like it to work.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Alternatives / Additional Context
+      description: Any trade-offs, hardware constraints, or mockups.
+    validations:
+      required: false

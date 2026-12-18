@@ -1,0 +1,89 @@
+name: Bug Report
+description: Report a bug in ESP32 Hardware Monitor firmware, host daemon, bridge, or Web UI.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Clear summary of what went wrong.
+      placeholder: Briefly describe the bug...
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Windows OS Version
+      description: "Example: Windows 11 24H2 (x64)"
+      placeholder: Windows 11 24H2 x64
+    validations:
+      required: true
+
+  - type: input
+    id: host_version
+    attributes:
+      label: Host Version (esp32-hwm-host)
+      description: Version installed or built from source (e.g. 2.0.1).
+      placeholder: "2.0.1"
+    validations:
+      required: true
+
+  - type: input
+    id: fw_version
+    attributes:
+      label: Firmware Version (fw)
+      description: Visible in Web UI Display Mirror (e.g. 2.0.1).
+      placeholder: "2.0.1"
+    validations:
+      required: true
+
+  - type: input
+    id: board
+    attributes:
+      label: Board Model
+      description: Hardware target board.
+      value: ESP32-2432S028R
+    validations:
+      required: false
+
+  - type: dropdown
+    id: usb_uart
+    attributes:
+      label: USB-UART Chip
+      options:
+        - CH340
+        - CP210x
+        - FTDI
+        - Other / Unknown
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps
+      description: Exact steps to reproduce the issue.
+      placeholder: |
+        1. Launch esp32-hwm-host.exe as Administrator
+        2. Open http://127.0.0.1:8787
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs Actual Behavior
+      description: Describe what you expected to happen and what happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Screenshots / Serial Output
+      description: Paste any host console output, serial monitor lines, browser console errors, or screenshots.
+    validations:
+      required: false

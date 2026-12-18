@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a Security Vulnerability
+    url: https://github.com/RD-MN/ESP32_HardwareDash/security/advisories/new
+    about: Please report security vulnerabilities privately via GitHub Security Advisories instead of public issues. See SECURITY.md.
