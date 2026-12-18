@@ -20,16 +20,34 @@ export class UnauthorizedError extends Error {
   }
 }
 
+const unauthorizedListeners = new Set<() => void>();
+
+export function onUnauthorized(cb: () => void): () => void {
+  unauthorizedListeners.add(cb);
+  return () => {
+    unauthorizedListeners.delete(cb);
+  };
+}
+
+function notifyUnauthorized(): void {
+  setSavedPin('');
+  for (const cb of unauthorizedListeners) {
+    cb();
+  }
+}
+
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   const pin = getSavedPin();
-  if (pin) headers.set('X-Pin', pin);
+  if (pin && !headers.has('X-Pin')) headers.set('X-Pin', pin);
+  headers.set('X-Requested-With', 'esp32-hwm');
   if (init?.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
   const res = await fetch(url, { ...init, headers });
   if (res.status === 401) {
+    notifyUnauthorized();
     throw new UnauthorizedError();
   }
   if (!res.ok) {
@@ -43,6 +61,20 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  verifyPin: async (pin: string): Promise<void> => {
+    const headers = new Headers({
+      'X-Requested-With': 'esp32-hwm',
+      ...(pin ? { 'X-Pin': pin } : {}),
+    });
+    const res = await fetch('/api/status', { headers });
+    if (res.status === 401) {
+      throw new UnauthorizedError();
+    }
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(txt || `HTTP ${res.status}`);
+    }
+  },
   status: () => apiFetch<StatusResponse>('/api/status'),
   getConfig: () => apiFetch<AppConfig>('/api/config'),
   putConfig: (cfg: AppConfig) =>
@@ -54,13 +86,16 @@ export const api = {
   switchScreen: (id: number) =>
     apiFetch<void>('/api/screen', { method: 'POST', body: JSON.stringify({ id }) }),
   sensors: () => apiFetch<HardwareNode[]>('/api/sensors'),
-  sdLogs: () => apiFetch<SdFileEntry[]>('/api/sd/logs'),
+  sdLogs: (signal?: AbortSignal) => apiFetch<SdFileEntry[]>('/api/sd/logs', { signal }),
   sdReadText: async (name: string, signal?: AbortSignal): Promise<string> => {
-    const headers = new Headers();
+    const headers = new Headers({ 'X-Requested-With': 'esp32-hwm' });
     const pin = getSavedPin();
     if (pin) headers.set('X-Pin', pin);
     const res = await fetch(`/api/sd/logs/${encodeURIComponent(name)}`, { headers, signal });
-    if (res.status === 401) throw new UnauthorizedError();
+    if (res.status === 401) {
+      notifyUnauthorized();
+      throw new UnauthorizedError();
+    }
     if (!res.ok) {
       const txt = await res.text();
       throw new Error(txt || `HTTP ${res.status}`);
@@ -68,10 +103,28 @@ export const api = {
     return res.text();
   },
   sdWipe: () => apiFetch<{ ok: boolean }>('/api/sd/wipe', { method: 'POST' }),
-  sdDownloadUrl: (name: string) => {
+  sdDownloadFile: async (name: string): Promise<void> => {
+    const headers = new Headers({ 'X-Requested-With': 'esp32-hwm' });
     const pin = getSavedPin();
-    const q = pin ? `?pin=${encodeURIComponent(pin)}` : '';
-    return `/api/sd/logs/${encodeURIComponent(name)}${q}`;
+    if (pin) headers.set('X-Pin', pin);
+    const res = await fetch(`/api/sd/logs/${encodeURIComponent(name)}`, { headers });
+    if (res.status === 401) {
+      notifyUnauthorized();
+      throw new UnauthorizedError();
+    }
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(txt || `HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
 };
 
@@ -85,18 +138,23 @@ export function createWsClient(
 
   const connect = () => {
     if (closed) return;
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const pin = getSavedPin();
     const q = pin ? `?pin=${encodeURIComponent(pin)}` : '';
-    ws = new WebSocket(`${proto}//${location.host}/ws${q}`);
-    ws.onopen = () => onOpenState(true);
-    ws.onclose = () => {
+    const sock = new WebSocket(`${proto}//${location.host}/ws${q}`);
+    ws = sock;
+    sock.onopen = () => onOpenState(true);
+    sock.onclose = () => {
       onOpenState(false);
-      if (!closed) {
+      if (!closed && ws === sock) {
         retryTimer = window.setTimeout(connect, 1500);
       }
     };
-    ws.onmessage = (ev) => {
+    sock.onmessage = (ev) => {
       try {
         onMessage(JSON.parse(ev.data));
       } catch {
@@ -114,12 +172,33 @@ export function createWsClient(
       }
     },
     reconnect() {
-      ws?.close();
+      if (closed) return;
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (ws) {
+        ws.onopen = null;
+        ws.onclose = null;
+        ws.onmessage = null;
+        ws.close();
+        ws = null;
+      }
+      connect();
     },
     close() {
       closed = true;
-      if (retryTimer !== null) clearTimeout(retryTimer);
-      ws?.close();
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (ws) {
+        ws.onopen = null;
+        ws.onclose = null;
+        ws.onmessage = null;
+        ws.close();
+        ws = null;
+      }
     },
   };
 }

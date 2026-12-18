@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
-import { api, createWsClient, setSavedPin, UnauthorizedError } from './api';
+import { api, createWsClient, onUnauthorized, setSavedPin, UnauthorizedError } from './api';
 import { EditorTab } from './tabs/EditorTab';
 import { LogViewerTab } from './tabs/LogViewerTab';
 import { MirrorTab } from './tabs/MirrorTab';
@@ -40,7 +40,7 @@ export function App() {
   const sparkHistRef = useRef<Record<string, number[]>>({});
   const wsRef = useRef<ReturnType<typeof createWsClient> | null>(null);
 
-  const loadBootstrap = useCallback(async (fromPinSubmit = false) => {
+  const loadBootstrap = useCallback(async () => {
     try {
       const [cfg, st] = await Promise.all([api.getConfig(), api.status()]);
       setConfig(cfg);
@@ -51,15 +51,22 @@ export function App() {
       setPinError(null);
     } catch (err) {
       if (err instanceof UnauthorizedError) {
+        setConfig(null);
         setNeedPin(true);
-        if (fromPinSubmit) {
-          setPinError('Invalid PIN');
-        }
       }
     }
   }, []);
 
   useEffect(() => {
+    return onUnauthorized(() => {
+      setNeedPin(true);
+      setConfig(null);
+      setWsOpen(false);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (needPin) return;
     loadBootstrap();
     const timer = window.setInterval(async () => {
       try {
@@ -72,9 +79,14 @@ export function App() {
       }
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [loadBootstrap]);
+  }, [loadBootstrap, needPin]);
 
   useEffect(() => {
+    if (needPin) {
+      wsRef.current?.close();
+      wsRef.current = null;
+      return;
+    }
     const client = createWsClient((raw) => {
       const ev = raw as WsEvent;
       if (ev.t === 'status') {
@@ -99,8 +111,11 @@ export function App() {
       }
     }, setWsOpen);
     wsRef.current = client;
-    return () => client.close();
-  }, []);
+    return () => {
+      client.close();
+      if (wsRef.current === client) wsRef.current = null;
+    };
+  }, [needPin]);
 
   const handleSwitchScreen = async (id: number) => {
     setDevice((prev) => ({ ...prev, active_screen: id }));
@@ -131,12 +146,22 @@ export function App() {
     setConfig(saved);
   };
 
-  const submitPin = (e: Event) => {
+  const submitPin = async (e: Event) => {
     e.preventDefault();
     setPinError(null);
-    setSavedPin(pinInput.trim());
-    wsRef.current?.reconnect();
-    void loadBootstrap(true);
+    const candidate = pinInput.trim();
+    try {
+      await api.verifyPin(candidate);
+      setSavedPin(candidate);
+      setPinInput('');
+      setNeedPin(false);
+    } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        setPinError('Invalid PIN');
+      } else {
+        setPinError(err instanceof Error ? err.message : 'Connection failed');
+      }
+    }
   };
 
   return (

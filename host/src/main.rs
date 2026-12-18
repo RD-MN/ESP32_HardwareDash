@@ -94,7 +94,15 @@ fn main() {
     let headless = std::env::args().any(|a| a == "--headless");
     let cfg_path = resolve_config_path();
     let cfg_val = load_config(&cfg_path);
-    let bind_ip = if cfg_val.lan_enabled {
+    let allow_lan = cfg_val.lan_enabled
+        && cfg_val
+            .lan_pin
+            .as_deref()
+            .is_some_and(crate::config::is_valid_lan_pin);
+    if cfg_val.lan_enabled && !allow_lan {
+        error!("refusing to bind 0.0.0.0 without a valid 4-8 digit lan_pin; binding 127.0.0.1");
+    }
+    let bind_ip = if allow_lan {
         [0, 0, 0, 0]
     } else {
         [127, 0, 0, 1]
@@ -127,6 +135,7 @@ fn main() {
         serial_tx: serial_tx.clone(),
         ws_tx: ws_tx.clone(),
         all_sensors_subs: AtomicUsize::new(0),
+        pin_failures: std::sync::Mutex::new(HashMap::new()),
     });
 
     let _serial_handle = spawn_serial_worker(

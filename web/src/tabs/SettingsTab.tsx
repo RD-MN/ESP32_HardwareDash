@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import { api } from '../api';
+import { api, UnauthorizedError } from '../api';
 import type { AppConfig, PortInfo, SdFileEntry } from '../types';
 
 interface Props {
@@ -39,9 +39,22 @@ export function SettingsTab({ config, ports, nics, onSaveConfig }: Props) {
     try {
       setLogs(await api.sdLogs());
     } catch (err) {
-      setLogsErr(err instanceof Error ? err.message : 'Failed to list SD logs');
+      if (!(err instanceof UnauthorizedError)) {
+        setLogsErr(err instanceof Error ? err.message : 'Failed to list SD logs');
+      }
     } finally {
       setLoadingLogs(false);
+    }
+  };
+
+  const downloadSdLog = async (name: string) => {
+    setLogsErr(null);
+    try {
+      await api.sdDownloadFile(name);
+    } catch (err) {
+      if (!(err instanceof UnauthorizedError)) {
+        setLogsErr(err instanceof Error ? err.message : 'Failed to download SD log');
+      }
     }
   };
 
@@ -59,7 +72,9 @@ export function SettingsTab({ config, ports, nics, onSaveConfig }: Props) {
         // ignore list refresh failure
       }
     } catch (err) {
-      setLogsErr(err instanceof Error ? err.message : 'Failed to wipe SD card');
+      if (!(err instanceof UnauthorizedError)) {
+        setLogsErr(err instanceof Error ? err.message : 'Failed to wipe SD card');
+      }
     } finally {
       setWipingSd(false);
     }
@@ -273,9 +288,9 @@ export function SettingsTab({ config, ports, nics, onSaveConfig }: Props) {
                   <td class="mono" style={{ whiteSpace: 'nowrap' }}>{f.n}</td>
                   <td class="mono" style={{ whiteSpace: 'nowrap' }}>{(f.b / 1024).toFixed(1)} KB</td>
                   <td>
-                    <a class="btn" href={api.sdDownloadUrl(f.n)} download={f.n} style={{ textDecoration: 'none' }}>
+                    <button type="button" class="btn" onClick={() => downloadSdLog(f.n)}>
                       {f.n.endsWith('.csv') ? 'Download CSV' : 'Download Log'}
-                    </a>
+                    </button>
                   </td>
                 </tr>
               ))}

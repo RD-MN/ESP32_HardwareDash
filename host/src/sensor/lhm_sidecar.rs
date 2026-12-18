@@ -26,7 +26,7 @@ struct BridgeRaw {
 }
 
 pub struct LhmSidecarProvider {
-    exe_path: PathBuf,
+    exe_path: Result<PathBuf, String>,
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     stdout: Option<BufReader<ChildStdout>>,
@@ -43,20 +43,35 @@ impl LhmSidecarProvider {
     }
 
     fn ensure_spawned(&mut self) -> Result<(), String> {
-        if self.child.is_some() {
-            return Ok(());
-        }
-        if !self.exe_path.exists() {
-            return Err(format!("lhm-bridge not found at {}", self.exe_path.display()));
+        if let Some(ref mut c) = self.child {
+            match c.try_wait() {
+                Ok(None) => return Ok(()),
+                Ok(Some(status)) => {
+                    warn!("lhm-bridge exited with {status}; respawning");
+                    self.reset_process();
+                }
+                Err(e) => {
+                    warn!("lhm-bridge try_wait error: {e}; respawning");
+                    self.reset_process();
+                }
+            }
         }
 
-        let mut cmd = Command::new(&self.exe_path);
+        let exe_path = self.exe_path.as_ref().map_err(Clone::clone)?;
+        if !exe_path.exists() {
+            return Err(format!("lhm-bridge not found at {}", exe_path.display()));
+        }
+
+        let mut cmd = Command::new(exe_path);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
+            .kill_on_drop(true)
             .creation_flags(CREATE_NO_WINDOW);
-        if let Some(parent) = self.exe_path.parent() {
-            cmd.current_dir(parent);
+        if let Some(parent) = exe_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                cmd.current_dir(parent);
+            }
         }
 
         let mut child = cmd
@@ -64,7 +79,7 @@ impl LhmSidecarProvider {
             .map_err(|e| format!("failed to spawn lhm-bridge: {e}"))?;
         let stdin = child.stdin.take().ok_or("missing bridge stdin")?;
         let stdout = child.stdout.take().ok_or("missing bridge stdout")?;
-        info!("spawned lhm-bridge from {}", self.exe_path.display());
+        info!("spawned lhm-bridge from {}", exe_path.display());
         self.stdin = Some(stdin);
         self.stdout = Some(BufReader::new(stdout));
         self.child = Some(child);
@@ -76,6 +91,7 @@ impl LhmSidecarProvider {
         self.stdout = None;
         if let Some(mut c) = self.child.take() {
             let _ = c.start_kill();
+            let _ = c.try_wait();
         }
     }
 }
@@ -155,28 +171,98 @@ impl SensorProvider for LhmSidecarProvider {
     }
 }
 
-pub fn locate_bridge_exe() -> PathBuf {
-    if let Ok(env_path) = std::env::var("LHM_BRIDGE_PATH") {
-        let p = PathBuf::from(env_path);
-        if p.exists() {
-            return p;
+pub fn locate_bridge_exe_with(
+    exe_dir: Option<&std::path::Path>,
+    env_override: Option<&str>,
+    allow_dev_paths: bool,
+) -> Result<PathBuf, String> {
+    if allow_dev_paths {
+        if let Some(env_path) = env_override.filter(|s| !s.trim().is_empty()) {
+            let p = PathBuf::from(env_path);
+            if p.exists() {
+                return std::fs::canonicalize(&p).or(Ok(p));
+            }
         }
     }
 
     let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("lhm-bridge.exe"));
-            candidates.push(dir.join("lhm-bridge").join("lhm-bridge.exe"));
+    if let Some(dir) = exe_dir {
+        candidates.push(dir.join("lhm-bridge").join("lhm-bridge.exe"));
+        candidates.push(dir.join("lhm-bridge.exe"));
+    }
+    if allow_dev_paths {
+        candidates.push(PathBuf::from("lhm-bridge/bin/Release/net10.0/lhm-bridge.exe"));
+        candidates.push(PathBuf::from("../lhm-bridge/bin/Release/net10.0/lhm-bridge.exe"));
+        candidates.push(PathBuf::from("lhm-bridge/bin/Debug/net10.0/lhm-bridge.exe"));
+        candidates.push(PathBuf::from("../lhm-bridge/bin/Debug/net10.0/lhm-bridge.exe"));
+    }
+
+    for p in candidates {
+        if p.exists() {
+            return std::fs::canonicalize(&p).or(Ok(p));
         }
     }
-    candidates.push(PathBuf::from("lhm-bridge/bin/Release/net10.0/lhm-bridge.exe"));
-    candidates.push(PathBuf::from("../lhm-bridge/bin/Release/net10.0/lhm-bridge.exe"));
-    candidates.push(PathBuf::from("lhm-bridge/bin/Debug/net10.0/lhm-bridge.exe"));
-    candidates.push(PathBuf::from("../lhm-bridge/bin/Debug/net10.0/lhm-bridge.exe"));
 
-    candidates
-        .into_iter()
-        .find(|p| p.exists())
-        .unwrap_or_else(|| PathBuf::from("lhm-bridge.exe"))
+    Err("lhm-bridge.exe not found next to host executable".to_string())
+}
+
+pub fn locate_bridge_exe() -> Result<PathBuf, String> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    let env_override = if cfg!(debug_assertions) {
+        std::env::var("LHM_BRIDGE_PATH").ok()
+    } else {
+        None
+    };
+    locate_bridge_exe_with(exe_dir.as_deref(), env_override.as_deref(), cfg!(debug_assertions))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn locate_bridge_release_ignores_env_and_requires_exe_dir() {
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("esp32_hwm_bridge_{uniq}"));
+        let exe_dir = root.join("app");
+        let env_dir = root.join("evil");
+        std::fs::create_dir_all(exe_dir.join("lhm-bridge")).unwrap();
+        std::fs::create_dir_all(&env_dir).unwrap();
+
+        let fake_env_exe = env_dir.join("lhm-bridge.exe");
+        std::fs::write(&fake_env_exe, b"stub").unwrap();
+
+        // Missing in exe_dir -> error even though env_override points to existing file
+        let res = locate_bridge_exe_with(
+            Some(&exe_dir),
+            Some(fake_env_exe.to_str().unwrap()),
+            false,
+        );
+        assert!(res.is_err());
+
+        // Present in <exe_dir>\lhm-bridge\lhm-bridge.exe -> resolves canonicalized path
+        let real_exe = exe_dir.join("lhm-bridge").join("lhm-bridge.exe");
+        std::fs::write(&real_exe, b"stub").unwrap();
+        let ok_res = locate_bridge_exe_with(
+            Some(&exe_dir),
+            Some(fake_env_exe.to_str().unwrap()),
+            false,
+        )
+        .unwrap();
+        assert_eq!(ok_res, std::fs::canonicalize(&real_exe).unwrap());
+
+        // Debug mode honors env override
+        let dbg_res = locate_bridge_exe_with(
+            Some(&exe_dir),
+            Some(fake_env_exe.to_str().unwrap()),
+            true,
+        )
+        .unwrap();
+        assert_eq!(dbg_res, std::fs::canonicalize(&fake_env_exe).unwrap());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { api } from '../api';
+import { api, UnauthorizedError } from '../api';
 import type { SdFileEntry } from '../types';
 
 type LogKind = 'telemetry' | 'events';
@@ -134,7 +134,9 @@ export function LogViewerTab() {
         filtered.some((f) => f.n === prev) ? prev : (filtered[0]?.n ?? '')
       );
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Failed to list SD logs');
+      if (!(e instanceof UnauthorizedError)) {
+        setErr(e instanceof Error ? e.message : 'Failed to list SD logs');
+      }
     } finally {
       setLoadingList(false);
     }
@@ -177,7 +179,9 @@ export function LogViewerTab() {
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') return;
       if (reqId !== reqIdRef.current) return;
-      setErr(e instanceof Error ? e.message : 'Failed to load log file');
+      if (!(e instanceof UnauthorizedError)) {
+        setErr(e instanceof Error ? e.message : 'Failed to load log file');
+      }
     } finally {
       if (abortRef.current === ctrl) abortRef.current = null;
       inFlightRef.current = false;

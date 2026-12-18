@@ -63,6 +63,7 @@ export interface AppConfig {
   sd_sec: number;
   lan_enabled: boolean;
   lan_pin: string | null;
+  lan_pin_set?: boolean;
   port: number;
   run_on_startup: boolean;
   pinned_sensors: PinnedSensor[];
