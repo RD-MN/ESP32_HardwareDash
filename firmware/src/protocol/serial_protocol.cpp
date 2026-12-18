@@ -1,5 +1,6 @@
 #include "serial_protocol.h"
 #include "crc8.h"
+#include "frame_crc.h"
 #include <Arduino.h>
 #include <mbedtls/base64.h>
 #include <stdio.h>
@@ -32,20 +33,35 @@ void SerialProtocol::local_hm(uint32_t now_ms, uint8_t& hour, uint8_t& minute) c
 }
 
 void SerialProtocol::poll(uint32_t now_ms) {
-    while (Serial.available() > 0) {
+    constexpr size_t MAX_BYTES_PER_POLL = 4096;
+    constexpr uint8_t MAX_FRAMES_PER_POLL = 4;
+    size_t bytes_read = 0;
+    uint8_t frames_handled = 0;
+
+    while (Serial.available() > 0 && bytes_read < MAX_BYTES_PER_POLL && frames_handled < MAX_FRAMES_PER_POLL) {
         int c = Serial.read();
         if (c < 0) break;
+        ++bytes_read;
         if (c == '\r') continue;
         if (c == '\n') {
+            if (rx_overflow_) {
+                rx_overflow_ = false;
+                rx_len_ = 0;
+                continue;
+            }
             if (rx_len_ > 0) {
                 rx_buf_[rx_len_] = '\0';
                 handle_line(rx_buf_, rx_len_, now_ms);
                 rx_len_ = 0;
+                ++frames_handled;
             }
+        } else if (rx_overflow_) {
+            continue;
         } else if (rx_len_ < sizeof(rx_buf_) - 1) {
             rx_buf_[rx_len_++] = static_cast<char>(c);
         } else {
-            // Line overflow: drop frame cleanly until next newline
+            // Line overflow: drop entire frame until next newline
+            rx_overflow_ = true;
             rx_len_ = 0;
         }
     }
@@ -54,23 +70,7 @@ void SerialProtocol::poll(uint32_t now_ms) {
 bool SerialProtocol::verify_frame_crc(const char* raw, size_t len, JsonDocument& doc) {
     if (!doc["crc"].is<uint8_t>()) return false;
     uint8_t expected = doc["crc"].as<uint8_t>();
-    if (!raw || len < 10) return false;
-
-    // Host appends ,"crc":<u8>} right before closing brace; hash raw prefix + '}' with 0 stack allocation
-    const char* needle = ",\"crc\":";
-    const char* found = nullptr;
-    for (size_t i = len; i >= 8; --i) {
-        if (memcmp(raw + i - 7, needle, 7) == 0) {
-            found = raw + i - 7;
-            break;
-        }
-    }
-    if (!found) return false;
-
-    uint8_t crc = crc8_maxim_update(0x00, reinterpret_cast<const uint8_t*>(raw), static_cast<size_t>(found - raw));
-    const uint8_t close_brace = '}';
-    crc = crc8_maxim_update(crc, &close_brace, 1);
-    return crc == expected;
+    return verify_raw_frame_crc(raw, len, expected);
 }
 
 void SerialProtocol::send_ack(const char* type, uint16_t seq, bool ok, const char* err) {
@@ -99,33 +99,42 @@ void SerialProtocol::handle_line(const char* line, size_t len, uint32_t now_ms) 
     const char* t = doc["t"] | "";
     if (!t[0]) return;
 
-    // Strictly serial-driven backlight wakes ONLY on valid parsed protocol frames
-    bl_->on_serial_rx(now_ms);
-
     if (strcmp(t, "tick") == 0) {
+        bl_->on_serial_rx(now_ms);
         handle_tick(doc, now_ms);
     } else if (strcmp(t, "hello") == 0) {
+        bl_->on_serial_rx(now_ms);
         handle_hello(doc, now_ms);
     } else if (strcmp(t, "scr") == 0) {
+        bl_->on_serial_rx(now_ms);
         uint8_t id = doc["id"] | 0;
         ui_->switch_screen(id, false);
     } else if (strcmp(t, "layout_set") == 0) {
         handle_layout_set(line, len, doc);
     } else if (strcmp(t, "layout_reset") == 0) {
+        uint16_t seq = doc["seq"] | 0;
+        if (!verify_frame_crc(line, len, doc)) {
+            send_ack("layout_ack", seq, false, "bad_crc");
+            return;
+        }
+        bl_->on_serial_rx(now_ms);
         JsonDocument def_doc;
         if (storage_->seed_default_layout(def_doc)) {
             ui_->apply_screen1_layout(def_doc.as<JsonObjectConst>());
-            uint8_t hh = 0, mm = 0;
-            local_hm(now_ms, hh, mm);
-            ui_->update_clock(hh, mm);
+            if (has_time_sync()) {
+                uint8_t hh = 0, mm = 0;
+                local_hm(now_ms, hh, mm);
+                ui_->update_clock(hh, mm);
+            }
             sd_->log_event("INFO", "layout_reset", current_unix_ts(now_ms));
-            send_ack("layout_ack", doc["seq"] | 0, true);
+            send_ack("layout_ack", seq, true);
         } else {
-            send_ack("layout_ack", doc["seq"] | 0, false, "seed_failed");
+            send_ack("layout_ack", seq, false, "seed_failed");
         }
     } else if (strcmp(t, "cfg_set") == 0) {
         handle_cfg_set(line, len, doc);
     } else if (strcmp(t, "sd_ls") == 0) {
+        bl_->on_serial_rx(now_ms);
         JsonDocument out;
         out["t"] = "sd_ls_res";
         out["sd"] = sd_->is_ok();
@@ -134,9 +143,15 @@ void SerialProtocol::handle_line(const char* line, size_t len, uint32_t now_ms) 
         serializeJson(out, Serial);
         Serial.write('\n');
     } else if (strcmp(t, "sd_get") == 0) {
+        bl_->on_serial_rx(now_ms);
         handle_sd_get(doc);
     } else if (strcmp(t, "sd_wipe") == 0) {
         uint16_t seq = doc["seq"] | 0;
+        if (!verify_frame_crc(line, len, doc)) {
+            send_ack("sd_wipe_ack", seq, false, "bad_crc");
+            return;
+        }
+        bl_->on_serial_rx(now_ms);
         const char* err_msg = nullptr;
         bool ok = sd_->wipe_card(current_unix_ts(now_ms), err_msg);
         send_ack("sd_wipe_ack", seq, ok, ok ? nullptr : err_msg);
@@ -231,16 +246,22 @@ void SerialProtocol::handle_layout_set(const char* raw, size_t len, JsonDocument
     }
 
     bool save = doc["save"] | true;
-    ui_->apply_screen1_layout(layout_obj);
-    uint8_t hh = 0, mm = 0;
     uint32_t now_ms = millis();
-    local_hm(now_ms, hh, mm);
-    ui_->update_clock(hh, mm);
+    bl_->on_serial_rx(now_ms);
+    ui_->apply_screen1_layout(layout_obj);
+    if (has_time_sync()) {
+        uint8_t hh = 0, mm = 0;
+        local_hm(now_ms, hh, mm);
+        ui_->update_clock(hh, mm);
+    }
 
     bool saved = true;
     if (save) {
         JsonDocument layout_doc;
         layout_doc.set(layout_obj);
+        if ((layout_doc["ver"] | 0U) < 3U) {
+            layout_doc["ver"] = 3;
+        }
         saved = storage_->save_layout(layout_doc);
         sd_->log_event("INFO", saved ? "layout_saved" : "layout_save_fail", current_unix_ts(now_ms));
     }
@@ -253,6 +274,7 @@ void SerialProtocol::handle_cfg_set(const char* raw, size_t len, JsonDocument& d
         send_ack("cfg_ack", seq, false, "bad_crc");
         return;
     }
+    bl_->on_serial_rx(millis());
     cfg_->dim_sec = doc["dim_sec"] | cfg_->dim_sec;
     cfg_->off_sec = doc["off_sec"] | cfg_->off_sec;
     cfg_->bri = doc["bri"] | cfg_->bri;

@@ -4,8 +4,10 @@
 namespace {
 constexpr const char* LAYOUT_PATH = "/layout.json";
 constexpr const char* LAYOUT_TMP = "/layout.tmp";
+constexpr const char* LAYOUT_BAK = "/layout.bak";
 constexpr const char* CONFIG_PATH = "/config.json";
 constexpr const char* CONFIG_TMP = "/config.tmp";
+constexpr const char* CONFIG_BAK = "/config.bak";
 
 // Seed layout (v3: obsidian_gold preset, promoted Screen 1 layout)
 constexpr const char* DEFAULT_LAYOUT_JSON = R"JSON({
@@ -42,35 +44,64 @@ bool StorageManager::init() {
     return ready_;
 }
 
-bool StorageManager::atomic_write_json(const char* path, const char* tmp_path, const JsonDocument& doc) {
+bool StorageManager::atomic_write_json(const char* path, const char* tmp_path, const char* bak_path, const JsonDocument& doc) {
     if (!ready_) return false;
+    size_t expected = measureJson(doc);
+    if (expected == 0) return false;
+
     File f = LittleFS.open(tmp_path, FILE_WRITE);
     if (!f) return false;
     size_t written = serializeJson(doc, f);
+    f.flush();
     f.close();
-    if (written == 0) {
+    if (written != expected) {
         LittleFS.remove(tmp_path);
         return false;
     }
-    if (LittleFS.exists(path)) {
-        LittleFS.remove(path);
+
+    bool had_prev = LittleFS.exists(path);
+    if (had_prev) {
+        if (LittleFS.exists(bak_path)) {
+            LittleFS.remove(bak_path);
+        }
+        if (!LittleFS.rename(path, bak_path)) {
+            LittleFS.remove(tmp_path);
+            return false;
+        }
     }
-    return LittleFS.rename(tmp_path, path);
+
+    if (!LittleFS.rename(tmp_path, path)) {
+        if (had_prev) {
+            LittleFS.rename(bak_path, path);
+        }
+        LittleFS.remove(tmp_path);
+        return false;
+    }
+    return true;
+}
+
+static bool load_json_file(const char* path, JsonDocument& doc) {
+    if (!LittleFS.exists(path)) return false;
+    File f = LittleFS.open(path, FILE_READ);
+    if (!f) return false;
+    DeserializationError err = deserializeJson(doc, f);
+    f.close();
+    return !err;
 }
 
 bool StorageManager::load_config(RuntimeConfig& cfg) {
-    if (!ready_ || !LittleFS.exists(CONFIG_PATH)) return false;
-    File f = LittleFS.open(CONFIG_PATH, FILE_READ);
-    if (!f) return false;
+    if (!ready_) return false;
     JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, f);
-    f.close();
-    if (err) return false;
+    if (!load_json_file(CONFIG_PATH, doc) && !load_json_file(CONFIG_BAK, doc)) {
+        return false;
+    }
 
     cfg.dim_sec = doc["dim_sec"] | cfg.dim_sec;
     cfg.off_sec = doc["off_sec"] | cfg.off_sec;
     cfg.bri = doc["bri"] | cfg.bri;
+    if (cfg.bri > 100) cfg.bri = 100;
     cfg.dim_bri = doc["dim_bri"] | cfg.dim_bri;
+    if (cfg.dim_bri > 100) cfg.dim_bri = 100;
     cfg.sd_sec = doc["sd_sec"] | cfg.sd_sec;
     cfg.tx_min = doc["tx_min"] | cfg.tx_min;
     cfg.tx_max = doc["tx_max"] | cfg.tx_max;
@@ -90,16 +121,15 @@ bool StorageManager::save_config(const RuntimeConfig& cfg) {
     doc["tx_max"] = cfg.tx_max;
     doc["ty_min"] = cfg.ty_min;
     doc["ty_max"] = cfg.ty_max;
-    return atomic_write_json(CONFIG_PATH, CONFIG_TMP, doc);
+    return atomic_write_json(CONFIG_PATH, CONFIG_TMP, CONFIG_BAK, doc);
 }
 
 bool StorageManager::load_layout(JsonDocument& doc) {
-    if (ready_ && LittleFS.exists(LAYOUT_PATH)) {
-        File f = LittleFS.open(LAYOUT_PATH, FILE_READ);
-        if (f) {
-            DeserializationError err = deserializeJson(doc, f);
-            f.close();
-            if (!err && doc["widgets"].is<JsonArray>()) {
+    if (ready_) {
+        const char* paths[2] = { LAYOUT_PATH, LAYOUT_BAK };
+        for (const char* p : paths) {
+            doc.clear();
+            if (load_json_file(p, doc) && doc["widgets"].is<JsonArray>()) {
                 uint16_t ver = doc["ver"] | 1;
                 if (ver >= 3) {
                     layout_ver_ = ver;
@@ -113,7 +143,7 @@ bool StorageManager::load_layout(JsonDocument& doc) {
 
 bool StorageManager::save_layout(const JsonDocument& doc) {
     layout_ver_ = doc["ver"] | (layout_ver_ + 1);
-    return atomic_write_json(LAYOUT_PATH, LAYOUT_TMP, doc);
+    return atomic_write_json(LAYOUT_PATH, LAYOUT_TMP, LAYOUT_BAK, doc);
 }
 
 bool StorageManager::seed_default_layout(JsonDocument& doc) {
@@ -121,7 +151,7 @@ bool StorageManager::seed_default_layout(JsonDocument& doc) {
     if (err) return false;
     layout_ver_ = doc["ver"] | 1;
     if (ready_) {
-        atomic_write_json(LAYOUT_PATH, LAYOUT_TMP, doc);
+        atomic_write_json(LAYOUT_PATH, LAYOUT_TMP, LAYOUT_BAK, doc);
     }
     return true;
 }

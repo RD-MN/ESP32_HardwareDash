@@ -1,4 +1,5 @@
 #include "sd_logger.h"
+#include "sd_filename.h"
 #include <Arduino.h>
 #include <SD.h>
 #include <SPI.h>
@@ -194,15 +195,7 @@ void SdRingLogger::log_event(const char* level, const char* msg, uint32_t unix_t
 }
 
 bool SdRingLogger::is_safe_filename(const char* name) {
-    if (!name || !name[0] || strlen(name) > 40) return false;
-    if (strstr(name, "..") || strchr(name, '/') || strchr(name, '\\')) return false;
-    for (const char* p = name; *p; ++p) {
-        char c = *p;
-        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                  (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
-        if (!ok) return false;
-    }
-    return true;
+    return is_safe_sd_filename(name);
 }
 
 bool SdRingLogger::list_logs(JsonArray out) {
@@ -258,12 +251,18 @@ int SdRingLogger::read_chunk(const char* filename, uint32_t offset, uint8_t* out
     }
 
     File f = SD.open(path, FILE_READ);
-    if (!f) return -1;
+    if (!f || f.isDirectory()) {
+        if (f) f.close();
+        return -1;
+    }
     if (offset >= f.size()) {
         f.close();
         return 0;
     }
-    f.seek(offset);
+    if (!f.seek(offset)) {
+        f.close();
+        return -1;
+    }
     int n = f.read(out_buf, max_len);
     f.close();
     return n;

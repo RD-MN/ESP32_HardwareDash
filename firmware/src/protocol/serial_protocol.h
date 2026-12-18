@@ -16,6 +16,7 @@ public:
     void send_screen_changed(uint8_t scr_id);
     uint32_t current_unix_ts(uint32_t now_ms) const;
     void local_hm(uint32_t now_ms, uint8_t& hour, uint8_t& minute) const;
+    bool has_time_sync() const { return base_unix_ts_ > 0; }
 
 private:
     RuntimeConfig* cfg_ = nullptr;
@@ -26,6 +27,7 @@ private:
 
     char rx_buf_[SERIAL_LINE_MAX]{};
     size_t rx_len_ = 0;
+    bool rx_overflow_ = false;
 
     uint32_t base_unix_ts_ = 0;
     uint32_t sync_millis_ = 0;
