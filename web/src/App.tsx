@@ -16,6 +16,7 @@ export function App() {
   const [wsOpen, setWsOpen] = useState(false);
   const [needPin, setNeedPin] = useState(false);
   const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
 
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [device, setDevice] = useState<DeviceStatus>({
@@ -39,7 +40,7 @@ export function App() {
   const sparkHistRef = useRef<Record<string, number[]>>({});
   const wsRef = useRef<ReturnType<typeof createWsClient> | null>(null);
 
-  const loadBootstrap = useCallback(async () => {
+  const loadBootstrap = useCallback(async (fromPinSubmit = false) => {
     try {
       const [cfg, st] = await Promise.all([api.getConfig(), api.status()]);
       setConfig(cfg);
@@ -47,9 +48,13 @@ export function App() {
       setPorts(st.ports);
       setNics(st.nics);
       setNeedPin(false);
+      setPinError(null);
     } catch (err) {
       if (err instanceof UnauthorizedError) {
         setNeedPin(true);
+        if (fromPinSubmit) {
+          setPinError('Invalid PIN');
+        }
       }
     }
   }, []);
@@ -128,9 +133,10 @@ export function App() {
 
   const submitPin = (e: Event) => {
     e.preventDefault();
+    setPinError(null);
     setSavedPin(pinInput.trim());
     wsRef.current?.reconnect();
-    loadBootstrap();
+    void loadBootstrap(true);
   };
 
   return (
@@ -234,9 +240,17 @@ export function App() {
                 type="password"
                 autofocus
                 value={pinInput}
-                onInput={(e) => setPinInput((e.target as HTMLInputElement).value)}
+                onInput={(e) => {
+                  setPinError(null);
+                  setPinInput((e.target as HTMLInputElement).value);
+                }}
               />
             </div>
+            {pinError && (
+              <div style={{ color: 'var(--red)', fontSize: '12.5px', marginBottom: '10px' }}>
+                {pinError}
+              </div>
+            )}
             <button type="submit" class="btn primary" style={{ width: '100%' }}>
               Unlock Dashboard
             </button>

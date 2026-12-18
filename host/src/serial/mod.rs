@@ -116,38 +116,48 @@ fn unix_now_and_tz() -> (u64, i32) {
     (ts, tz)
 }
 
+const MAX_SD_DOWNLOAD_BYTES: usize = 8 * 1024 * 1024;
+const HANDSHAKE_RETRY_MS: u64 = 500;
+const HANDSHAKE_TOTAL_MS: u64 = 2500;
+const SERIAL_POLL_TIMEOUT_MS: u64 = 20;
+
 fn open_and_handshake(port_name: &str, baud: u32) -> Result<(Box<dyn SerialPort>, HelloAck), String> {
     let mut port = serialport::new(port_name, baud)
-        .timeout(Duration::from_millis(250))
+        .timeout(Duration::from_millis(HANDSHAKE_RETRY_MS))
         .open()
         .map_err(|e| format!("open {port_name}: {e}"))?;
 
     // Brief settle for USB-UART auto-reset
-    std::thread::sleep(Duration::from_millis(250));
+    std::thread::sleep(Duration::from_millis(150));
     let _ = port.clear(serialport::ClearBuffer::All);
 
-    let (ts, tz) = unix_now_and_tz();
-    let hello = HelloMsg {
-        t: "hello",
-        v: PROTO_VERSION,
-        ts,
-        tz,
-    };
-    let line = serde_json::to_string(&hello).map_err(|e| e.to_string())?;
-    port.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
-    port.write_all(b"\n").map_err(|e| e.to_string())?;
-    port.flush().map_err(|e| e.to_string())?;
-
     let mut reader = BufReader::new(port.try_clone().map_err(|e| e.to_string())?);
-    let deadline = Instant::now() + Duration::from_millis(2000);
+    let deadline = Instant::now() + Duration::from_millis(HANDSHAKE_TOTAL_MS);
+    let mut last_send = Instant::now() - Duration::from_secs(10);
     let mut buf = String::new();
     while Instant::now() < deadline {
+        if last_send.elapsed() >= Duration::from_millis(HANDSHAKE_RETRY_MS) {
+            let (ts, tz) = unix_now_and_tz();
+            let hello = HelloMsg {
+                t: "hello",
+                v: PROTO_VERSION,
+                ts,
+                tz,
+            };
+            let line = serde_json::to_string(&hello).map_err(|e| e.to_string())?;
+            port.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+            port.write_all(b"\n").map_err(|e| e.to_string())?;
+            port.flush().map_err(|e| e.to_string())?;
+            last_send = Instant::now();
+        }
+
         buf.clear();
         match reader.read_line(&mut buf) {
             Ok(0) => break,
             Ok(_) => {
                 if let Ok(ack) = serde_json::from_str::<HelloAck>(buf.trim()) {
                     if ack.t == "hello_ack" && ack.v == PROTO_VERSION && ack.board == "ESP32-2432S028R" {
+                        let _ = port.set_timeout(Duration::from_millis(SERIAL_POLL_TIMEOUT_MS));
                         return Ok((port, ack));
                     }
                 }
@@ -165,6 +175,7 @@ pub fn spawn_serial_worker(
     status: Arc<RwLock<DeviceStatus>>,
     mut rx: mpsc::Receiver<SerialCommand>,
     on_screen_from_device: tokio::sync::broadcast::Sender<u8>,
+    ws_tx: tokio::sync::broadcast::Sender<crate::web::WsEvent>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut seq: u16 = 1;
@@ -219,16 +230,18 @@ pub fn spawn_serial_worker(
                         _ => {}
                     }
                 }
-                {
+                let status_snap = {
                     let mut st = status.blocking_write();
                     st.connected = false;
                     st.port = None;
-                }
+                    st.clone()
+                };
+                let _ = ws_tx.send(crate::web::WsEvent::Status(status_snap));
                 std::thread::sleep(Duration::from_secs(3));
                 continue;
             };
 
-            {
+            let status_snap = {
                 let mut st = status.blocking_write();
                 st.connected = true;
                 st.port = Some(port_name.clone());
@@ -238,7 +251,9 @@ pub fn spawn_serial_worker(
                 st.sd_ok = ack.sd;
                 st.sd_mb = ack.sd_mb;
                 st.layout_ver = ack.layout_ver;
-            }
+                st.clone()
+            };
+            let _ = ws_tx.send(crate::web::WsEvent::Status(status_snap));
             let _ = on_screen_from_device.send(ack.scr);
 
             // Sync runtime config on connect, and push host layout if newer/different
@@ -270,7 +285,8 @@ pub fn spawn_serial_worker(
             let mut broken = false;
 
             while !broken {
-                // 1) Drain incoming lines from ESP32
+                // 1) Drain incoming lines from ESP32 (20ms read timeout acts as idle pace)
+                let mut had_read_timeout = false;
                 loop {
                     line_buf.clear();
                     match reader.read_line(&mut line_buf) {
@@ -287,7 +303,10 @@ pub fn spawn_serial_worker(
                                 }
                             }
                         }
-                        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => break,
+                        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                            had_read_timeout = true;
+                            break;
+                        }
                         Err(e) => {
                             warn!("serial read error on {port_name}: {e}");
                             broken = true;
@@ -315,133 +334,180 @@ pub fn spawn_serial_worker(
                     }
                 }
 
-                // 3) Process outbound host commands
-                match rx.try_recv() {
-                    Ok(SerialCommand::SendTick(json)) => {
-                        if writeln!(port, "{json}").is_err() || port.flush().is_err() {
-                            break;
-                        }
-                        last_tick_json = Some(json);
+                // 3) Drain all queued host commands, coalescing ticks and live previews
+                let mut pending_tick: Option<String> = None;
+                let mut pending_preview: Option<Layout> = None;
+                let mut other_cmds: Vec<SerialCommand> = Vec::new();
+                loop {
+                    match rx.try_recv() {
+                        Ok(SerialCommand::SendTick(json)) => pending_tick = Some(json),
+                        Ok(SerialCommand::PreviewLayout(l)) => pending_preview = Some(l),
+                        Ok(cmd) => other_cmds.push(cmd),
+                        Err(mpsc::error::TryRecvError::Empty) => break,
+                        Err(mpsc::error::TryRecvError::Disconnected) => return,
                     }
-                    Ok(SerialCommand::SwitchScreen(id)) => {
-                        status.blocking_write().active_screen = id;
-                        if let Ok(line) = serde_json::to_string(&ScrMsg {
-                            t: "scr".into(),
-                            id,
-                        }) {
-                            if writeln!(port, "{line}").is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    Ok(SerialCommand::PreviewLayout(l)) => {
-                        seq = seq.wrapping_add(1);
-                        if let Ok(line) = frame_with_crc(&LayoutSetMsg {
-                            t: "layout_set",
-                            seq,
-                            save: false,
-                            layout: &l,
-                        }) {
-                            if writeln!(port, "{line}").is_err() {
-                                break;
-                            }
-                            if let Some(ref tick) = last_tick_json {
-                                let _ = writeln!(port, "{tick}");
-                            }
-                            let _ = port.flush();
-                        }
-                    }
-                    Ok(SerialCommand::PushLayout(l)) => {
-                        seq = seq.wrapping_add(1);
-                        if let Ok(line) = frame_with_crc(&LayoutSetMsg {
-                            t: "layout_set",
-                            seq,
-                            save: true,
-                            layout: &l,
-                        }) {
-                            if writeln!(port, "{line}").is_err() {
-                                break;
-                            }
-                            if let Some(ref tick) = last_tick_json {
-                                let _ = writeln!(port, "{tick}");
-                            }
-                            let _ = port.flush();
-                            status.blocking_write().layout_ver = l.ver;
-                        }
-                    }
-                    Ok(SerialCommand::ResetLayout) => {
-                        seq = seq.wrapping_add(1);
-                        if let Ok(line) = serde_json::to_string(&LayoutResetMsg {
-                            t: "layout_reset",
-                            seq,
-                        }) {
-                            if writeln!(port, "{line}").is_err() {
-                                break;
-                            }
-                            if let Some(ref tick) = last_tick_json {
-                                let _ = writeln!(port, "{tick}");
-                            }
-                            let _ = port.flush();
-                        }
-                    }
-                    Ok(SerialCommand::PushConfig(mut c)) => {
-                        seq = seq.wrapping_add(1);
-                        c.seq = seq;
-                        if let Ok(line) = frame_with_crc(&c) {
-                            if writeln!(port, "{line}").is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    Ok(SerialCommand::ListSdLogs(reply)) => {
-                        let res = exec_sd_ls(&mut port, &mut reader);
-                        if res.is_err() {
-                            broken = true;
-                        }
-                        let _ = reply.send(res);
-                    }
-                    Ok(SerialCommand::DownloadSdLog { filename, reply }) => {
-                        let res = exec_sd_download(&mut port, &mut reader, &filename, &mut seq);
-                        if res.is_err() {
-                            broken = true;
-                        }
-                        let _ = reply.send(res);
-                    }
-                    Ok(SerialCommand::WipeSd(reply)) => {
-                        match exec_sd_wipe(&mut port, &mut reader, &mut seq) {
-                            Ok(Ok(())) => {
-                                let mut st = status.blocking_write();
-                                st.sd_ok = true;
-                                st.sd_mb = 0;
-                                let _ = reply.send(Ok(()));
-                            }
-                            Ok(Err(proto_err)) => {
-                                if proto_err == "sd_not_mounted" {
-                                    status.blocking_write().sd_ok = false;
-                                }
-                                let _ = reply.send(Err(proto_err));
-                            }
-                            Err(io_err) => {
-                                broken = true;
-                                let _ = reply.send(Err(io_err));
-                            }
-                        }
-                    }
-                    Ok(SerialCommand::Reconnect) => {
+                }
+
+                let processed_any =
+                    pending_tick.is_some() || pending_preview.is_some() || !other_cmds.is_empty();
+
+                if let Some(json) = pending_tick {
+                    if writeln!(port, "{json}").is_err() || port.flush().is_err() {
                         break;
                     }
-                    Err(mpsc::error::TryRecvError::Empty) => {
-                        std::thread::sleep(Duration::from_millis(20));
+                    last_tick_json = Some(json);
+                }
+
+                if let Some(l) = pending_preview {
+                    seq = seq.wrapping_add(1);
+                    if let Ok(line) = frame_with_crc(&LayoutSetMsg {
+                        t: "layout_set",
+                        seq,
+                        save: false,
+                        layout: &l,
+                    }) {
+                        if writeln!(port, "{line}").is_err() {
+                            break;
+                        }
+                        if let Some(ref tick) = last_tick_json {
+                            let _ = writeln!(port, "{tick}");
+                        }
+                        let _ = port.flush();
                     }
-                    Err(mpsc::error::TryRecvError::Disconnected) => return,
+                }
+
+                for cmd in other_cmds {
+                    match cmd {
+                        SerialCommand::SwitchScreen(id) => {
+                            status.blocking_write().active_screen = id;
+                            if let Ok(line) = serde_json::to_string(&ScrMsg {
+                                t: "scr".into(),
+                                id,
+                            }) {
+                                if writeln!(port, "{line}").is_err() {
+                                    broken = true;
+                                    break;
+                                }
+                            }
+                        }
+                        SerialCommand::PushLayout(l) => {
+                            seq = seq.wrapping_add(1);
+                            if let Ok(line) = frame_with_crc(&LayoutSetMsg {
+                                t: "layout_set",
+                                seq,
+                                save: true,
+                                layout: &l,
+                            }) {
+                                if writeln!(port, "{line}").is_err() {
+                                    broken = true;
+                                    break;
+                                }
+                                if let Some(ref tick) = last_tick_json {
+                                    let _ = writeln!(port, "{tick}");
+                                }
+                                let _ = port.flush();
+                                status.blocking_write().layout_ver = l.ver;
+                            }
+                        }
+                        SerialCommand::ResetLayout => {
+                            seq = seq.wrapping_add(1);
+                            if let Ok(line) = serde_json::to_string(&LayoutResetMsg {
+                                t: "layout_reset",
+                                seq,
+                            }) {
+                                if writeln!(port, "{line}").is_err() {
+                                    broken = true;
+                                    break;
+                                }
+                                if let Some(ref tick) = last_tick_json {
+                                    let _ = writeln!(port, "{tick}");
+                                }
+                                let _ = port.flush();
+                            }
+                        }
+                        SerialCommand::PushConfig(mut c) => {
+                            seq = seq.wrapping_add(1);
+                            c.seq = seq;
+                            if let Ok(line) = frame_with_crc(&c) {
+                                if writeln!(port, "{line}").is_err() {
+                                    broken = true;
+                                    break;
+                                }
+                            }
+                        }
+                        SerialCommand::ListSdLogs(reply) => {
+                            match exec_sd_ls(&mut port, &mut reader) {
+                                Ok(proto_res) => {
+                                    if proto_res.is_err() {
+                                        let mut st = status.blocking_write();
+                                        st.sd_ok = false;
+                                        let _ = ws_tx.send(crate::web::WsEvent::Status(st.clone()));
+                                    }
+                                    let _ = reply.send(proto_res);
+                                }
+                                Err(io_err) => {
+                                    broken = true;
+                                    let _ = reply.send(Err(io_err));
+                                    break;
+                                }
+                            }
+                        }
+                        SerialCommand::DownloadSdLog { filename, reply } => {
+                            match exec_sd_download(&mut port, &mut reader, &filename, &mut seq) {
+                                Ok(proto_res) => {
+                                    let _ = reply.send(proto_res);
+                                }
+                                Err(io_err) => {
+                                    broken = true;
+                                    let _ = reply.send(Err(io_err));
+                                    break;
+                                }
+                            }
+                        }
+                        SerialCommand::WipeSd(reply) => {
+                            match exec_sd_wipe(&mut port, &mut reader, &mut seq) {
+                                Ok(Ok(())) => {
+                                    let mut st = status.blocking_write();
+                                    st.sd_ok = true;
+                                    st.sd_mb = 0;
+                                    let _ = ws_tx.send(crate::web::WsEvent::Status(st.clone()));
+                                    let _ = reply.send(Ok(()));
+                                }
+                                Ok(Err(proto_err)) => {
+                                    if proto_err == "sd_not_mounted" {
+                                        let mut st = status.blocking_write();
+                                        st.sd_ok = false;
+                                        let _ = ws_tx.send(crate::web::WsEvent::Status(st.clone()));
+                                    }
+                                    let _ = reply.send(Err(proto_err));
+                                }
+                                Err(io_err) => {
+                                    broken = true;
+                                    let _ = reply.send(Err(io_err));
+                                    break;
+                                }
+                            }
+                        }
+                        SerialCommand::Reconnect => {
+                            broken = true;
+                            break;
+                        }
+                        SerialCommand::SendTick(_) | SerialCommand::PreviewLayout(_) => {}
+                    }
+                }
+
+                if !broken && !processed_any && !had_read_timeout {
+                    std::thread::sleep(Duration::from_millis(5));
                 }
             }
 
-            {
+            let status_snap = {
                 let mut st = status.blocking_write();
                 st.connected = false;
                 st.port = None;
-            }
+                st.clone()
+            };
+            let _ = ws_tx.send(crate::web::WsEvent::Status(status_snap));
             drop(reader);
             drop(port);
             std::thread::sleep(Duration::from_secs(3));
@@ -452,7 +518,7 @@ pub fn spawn_serial_worker(
 fn exec_sd_ls(
     port: &mut Box<dyn SerialPort>,
     reader: &mut BufReader<Box<dyn SerialPort>>,
-) -> Result<Vec<SdFileEntry>, String> {
+) -> Result<Result<Vec<SdFileEntry>, String>, String> {
     let req = serde_json::to_string(&SdLsMsg { t: "sd_ls" }).map_err(|e| e.to_string())?;
     writeln!(port, "{req}").map_err(|e| e.to_string())?;
     port.flush().map_err(|e| e.to_string())?;
@@ -467,9 +533,9 @@ fn exec_sd_ls(
                 if let Ok(res) = serde_json::from_str::<SdLsRes>(line.trim()) {
                     if res.t == "sd_ls_res" {
                         if !res.sd {
-                            return Err("SD card not inserted or unmounted".into());
+                            return Ok(Err("SD card not inserted or unmounted".into()));
                         }
-                        return Ok(res.files);
+                        return Ok(Ok(res.files));
                     }
                 }
             }
@@ -477,7 +543,7 @@ fn exec_sd_ls(
             Err(e) => return Err(e.to_string()),
         }
     }
-    Err("sd_ls timeout".into())
+    Ok(Err("sd_ls timeout".into()))
 }
 
 fn exec_sd_download(
@@ -485,7 +551,7 @@ fn exec_sd_download(
     reader: &mut BufReader<Box<dyn SerialPort>>,
     filename: &str,
     seq: &mut u16,
-) -> Result<Vec<u8>, String> {
+) -> Result<Result<Vec<u8>, String>, String> {
     let mut out = Vec::new();
     let mut offset: u64 = 0;
 
@@ -513,11 +579,15 @@ fn exec_sd_download(
                     let trimmed = line.trim();
                     if let Ok(chunk) = serde_json::from_str::<SdChunkMsg>(trimmed) {
                         if chunk.t == "sd_chunk" && chunk.seq == *seq && chunk.off == offset {
-                            let bytes = base64::engine::general_purpose::STANDARD
-                                .decode(&chunk.d)
-                                .map_err(|e| format!("base64 error: {e}"))?;
+                            let bytes = match base64::engine::general_purpose::STANDARD.decode(&chunk.d) {
+                                Ok(b) => b,
+                                Err(e) => return Ok(Err(format!("base64 error: {e}"))),
+                            };
                             if crc8_maxim(&bytes) != chunk.crc {
-                                return Err("chunk CRC8 mismatch".into());
+                                return Ok(Err("chunk CRC8 mismatch".into()));
+                            }
+                            if out.len().saturating_add(bytes.len()) > MAX_SD_DOWNLOAD_BYTES {
+                                return Ok(Err("SD file exceeds 8 MiB transfer limit".into()));
                             }
                             offset += bytes.len() as u64;
                             out.extend_from_slice(&bytes);
@@ -526,12 +596,12 @@ fn exec_sd_download(
                         }
                     } else if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
                         if v.get("t").and_then(|t| t.as_str()) == Some("sd_eof") {
-                            return Ok(out);
+                            return Ok(Ok(out));
                         }
                         if v.get("t").and_then(|t| t.as_str()) == Some("sd_err") {
                             if let Ok(ack) = serde_json::from_value::<AckMsg>(v) {
                                 if ack.t == "sd_err" && ack.seq == *seq && !ack.ok {
-                                    return Err(ack.err.unwrap_or_else(|| "sd_err".into()));
+                                    return Ok(Err(ack.err.unwrap_or_else(|| "sd_err".into())));
                                 }
                             }
                         }
@@ -543,7 +613,7 @@ fn exec_sd_download(
         }
 
         if !got_chunk {
-            return Err("sd_get chunk timeout".into());
+            return Ok(Err("sd_get chunk timeout".into()));
         }
     }
 }

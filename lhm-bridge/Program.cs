@@ -84,6 +84,19 @@ internal static class Program
             .Replace('-', '_');
     }
 
+    private static string MakeUniqueKey(Dictionary<string, double> values, string baseKey, SensorType st)
+    {
+        if (!values.ContainsKey(baseKey)) return baseKey;
+        string typed = $"{baseKey}_{st.ToString().ToLowerInvariant()}";
+        if (!values.ContainsKey(typed)) return typed;
+        int n = 2;
+        while (values.ContainsKey($"{typed}_{n}"))
+        {
+            n++;
+        }
+        return $"{typed}_{n}";
+    }
+
     private static string SensorUnit(SensorType st) => st switch
     {
         SensorType.Temperature => "°C",
@@ -176,13 +189,21 @@ internal static class Program
                         normKey = NormalizeKey(hw.Name, s.Name);
                     }
 
-                    resp.Values[normKey] = Math.Round(val, 2);
+                    double rounded = Math.Round(val, 2);
+                    resp.Values[normKey] = resp.Values.TryGetValue(normKey, out double prevVal)
+                        ? Math.Max(prevVal, rounded)
+                        : rounded;
+                    string treeKey = MakeUniqueKey(resp.Values, NormalizeKey(hw.Name, s.Name), s.SensorType);
+                    if (treeKey != normKey)
+                    {
+                        resp.Values[treeKey] = rounded;
+                    }
                     node?.Sensors.Add(new SensorEntry
                     {
-                        Key = normKey,
+                        Key = treeKey,
                         Name = s.Name,
                         Type = s.SensorType.ToString(),
-                        Val = Math.Round(val, 2),
+                        Val = rounded,
                         Unit = SensorUnit(s.SensorType)
                     });
                 }
@@ -206,7 +227,7 @@ internal static class Program
                 {
                     if (!s.Value.HasValue || !double.IsFinite(s.Value.Value)) continue;
                     double val = s.Value.Value;
-                    string key = NormalizeKey(hw.Name, sub.Name, s.Name);
+                    string key = MakeUniqueKey(resp.Values, NormalizeKey(hw.Name, sub.Name, s.Name), s.SensorType);
                     resp.Values[key] = Math.Round(val, 2);
                     node?.Sensors.Add(new SensorEntry
                     {
@@ -233,7 +254,7 @@ internal static class Program
             {
                 if (!s.Value.HasValue || !double.IsFinite(s.Value.Value)) continue;
                 double val = s.Value.Value;
-                string key = NormalizeKey(hw.Name, s.Name);
+                string key = MakeUniqueKey(resp.Values, NormalizeKey(hw.Name, s.Name), s.SensorType);
                 resp.Values[key] = Math.Round(val, 2);
                 node?.Sensors.Add(new SensorEntry
                 {
@@ -274,12 +295,15 @@ internal static class Program
                         resp.Derived.GpuClock = Math.Max(resp.Derived.GpuClock, (int)Math.Round(val));
                     else if (s.SensorType == SensorType.Factor && sl.Contains("fps"))
                         resp.Derived.Fps = Math.Max(resp.Derived.Fps, (int)Math.Round(val));
-                    else if (s.SensorType == SensorType.SmallData && sl.Contains("memory used"))
-                        resp.Derived.VramUsed = (int)Math.Round(val);
-                    else if (s.SensorType == SensorType.Data && sl.Contains("memory used"))
-                        resp.Derived.VramUsed = val < 1000.0 ? (int)Math.Round(val * 1024.0) : (int)Math.Round(val);
+                    else if (s.SensorType == SensorType.SmallData && sl.Contains("memory used") && !sl.Contains("shared"))
+                        resp.Derived.VramUsed = Math.Max(resp.Derived.VramUsed, (int)Math.Round(val));
+                    else if (s.SensorType == SensorType.Data && sl.Contains("memory used") && !sl.Contains("shared"))
+                    {
+                        int vramMb = val < 1000.0 ? (int)Math.Round(val * 1024.0) : (int)Math.Round(val);
+                        resp.Derived.VramUsed = Math.Max(resp.Derived.VramUsed, vramMb);
+                    }
                 }
-                else if (hwType == HardwareType.Memory)
+                else if (hwType == HardwareType.Memory && !hw.Name.Contains("virtual", StringComparison.OrdinalIgnoreCase))
                 {
                     if (s.SensorType == SensorType.Data && sl.Contains("memory used"))
                         resp.Derived.RamUsed = (int)Math.Round(val * 1024.0);

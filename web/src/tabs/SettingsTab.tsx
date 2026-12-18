@@ -258,6 +258,7 @@ export function SettingsTab({ config, ports, nics, onSaveConfig }: Props) {
             Click "List SD Logs" to inspect circular log chunks stored on the ESP32 microSD card.
           </div>
         ) : (
+          <div class="table-scroll">
           <table class="sensor-table">
             <thead>
               <tr>
@@ -269,17 +270,18 @@ export function SettingsTab({ config, ports, nics, onSaveConfig }: Props) {
             <tbody>
               {logs.map((f) => (
                 <tr key={f.n}>
-                  <td class="mono">{f.n}</td>
-                  <td class="mono">{(f.b / 1024).toFixed(1)} KB</td>
+                  <td class="mono" style={{ whiteSpace: 'nowrap' }}>{f.n}</td>
+                  <td class="mono" style={{ whiteSpace: 'nowrap' }}>{(f.b / 1024).toFixed(1)} KB</td>
                   <td>
                     <a class="btn" href={api.sdDownloadUrl(f.n)} download={f.n} style={{ textDecoration: 'none' }}>
-                      Download CSV
+                      {f.n.endsWith('.csv') ? 'Download CSV' : 'Download Log'}
                     </a>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
     </div>

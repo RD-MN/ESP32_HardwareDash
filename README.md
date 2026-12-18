@@ -49,9 +49,9 @@
 
 - **3 Touch-Navigable ESP32 Screens:** Editable dashboard (`Screen 1`), pinned sensor list (`Screen 2`, up to 24 rows), and Task Manager-style download/upload network graph (`Screen 3`).
 - **Frameless NDJSON + CRC-8/MAXIM Serial Protocol:** Runs at `460800` baud by default (`115200` supported) with automatic CH340/CP210x/FTDI detection and `hello`/`hello_ack` board verification.
-- **Live Screen 1 Visual Editor:** Drag, resize, grid-snap, bind sensors, configure color thresholds, and choose baked flash backgrounds (`Slate`, `Obsidian Gold`, or solid hex colors) up to 24 widgets, persisted to LittleFS (`/config.json`) on the ESP32.
+- **Live Screen 1 Visual Editor:** Drag, resize, grid-snap, bind sensors, configure color thresholds, and choose baked flash backgrounds (`Slate`, `Obsidian Gold`, or solid hex colors) up to 24 widgets, persisted to LittleFS (`/layout.json`) on the ESP32.
 - **2 GB microSD Circular ("Bucle") Logging:** Writes 4 MB CSV telemetry chunks capped at `1800 MB` and rotating `1 MB` event logs, deleting oldest chunks automatically without blocking if no card is inserted.
-- **Strict Serial-Driven Backlight:** Dims and turns off after serial silence so a dark display acts as a visual warning that host telemetry stopped.
+- **Strict Serial-Driven Backlight & Sleep:** Dims LEDC PWM and puts the ILI9341 panel to sleep (`DISPOFF`/`SLPIN`) after serial silence so a dark display acts as a visual warning that host telemetry stopped.
 
 ```mermaid
 flowchart LR
@@ -124,7 +124,7 @@ On startup, the Rust host scans serial ports (prioritizing `CH340`, `CP210x`, `F
 - **Screen 1 (Main Dashboard):** Custom widget layout (labels, arcs, bars, sparklines, clock, panels) synced live from the Web UI.
 - **Screen 2 (All / Key Sensors):** Scrollable list displaying up to 24 pinned sensors (`cpu_percent`, `cpu_temp`, `cpu_watt`, `gpu_*`, `fps`, `ram_used`, `vram_used`, `cpu_rpm`, `case_rpm` by default).
 - **Screen 3 (Network Monitor):** Download & Upload cards with live speed, peak speed, active adapter name, and 60-sample LVGL time-series chart.
-- **Backlight Warning:** Touch does **not** wake the screen. After `30s` (default) without valid host packets, brightness drops to `15%`; after `60s`, the backlight switches off until serial telemetry resumes.
+- **Backlight Warning:** Touch does **not** wake the screen. After `30s` (default) without valid host packets, brightness drops to `15%`; after `60s`, the backlight switches off and the display enters sleep (`DISPOFF`/`SLPIN`) until serial telemetry resumes.
 
 ### Windows System Tray & Web UI (`http://127.0.0.1:8787`)
 

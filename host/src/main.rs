@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, mpsc, RwLock};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 fn format_slot(val: f64, fmt: &str) -> String {
@@ -129,7 +129,13 @@ fn main() {
         all_sensors_subs: AtomicUsize::new(0),
     });
 
-    let _serial_handle = spawn_serial_worker(shared_cfg.clone(), shared_status.clone(), serial_rx, scr_tx);
+    let _serial_handle = spawn_serial_worker(
+        shared_cfg.clone(),
+        shared_status.clone(),
+        serial_rx,
+        scr_tx,
+        ws_tx.clone(),
+    );
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -153,10 +159,11 @@ fn main() {
             // Two-tier telemetry polling loop
             {
                 let st = state_rt.clone();
+                let sd_poll = shutdown_rt.clone();
                 tokio::spawn(async move {
                     let mut provider = LhmSidecarProvider::new();
                     let mut net_tracker = NetworkTracker::default();
-                    loop {
+                    while !sd_poll.load(Ordering::Relaxed) {
                         let cfg_snap = st.config.read().await.clone();
                         let active_scr = st.device_status.read().await.active_screen;
                         let ws_subs = st.all_sensors_subs.load(Ordering::Relaxed);
@@ -241,12 +248,17 @@ fn main() {
             let addr = SocketAddr::from((bind_ip, port));
             let app = build_router(state_rt).into_make_service_with_connect_info::<SocketAddr>();
             info!("listening on http://{addr}");
-            let listener = tokio::net::TcpListener::bind(addr)
-                .await
-                .expect("bind web listener");
+            let listener = match tokio::net::TcpListener::bind(addr).await {
+                Ok(l) => l,
+                Err(e) => {
+                    error!("failed to bind web listener on {addr}: {e}");
+                    shutdown_rt.store(true, Ordering::Relaxed);
+                    return;
+                }
+            };
 
             let sd_flag = shutdown_rt.clone();
-            axum::serve(listener, app)
+            if let Err(e) = axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
                     let ctrl_c = tokio::signal::ctrl_c();
                     tokio::pin!(ctrl_c);
@@ -266,7 +278,10 @@ fn main() {
                     info!("shutting down");
                 })
                 .await
-                .expect("axum serve failed");
+            {
+                error!("axum serve error: {e}");
+                shutdown_rt.store(true, Ordering::Relaxed);
+            }
         });
     });
 

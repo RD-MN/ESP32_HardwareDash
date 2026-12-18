@@ -103,41 +103,48 @@ impl SensorProvider for LhmSidecarProvider {
                 format!("fast {}\n", extra_hw.join(","))
             };
 
-            let res: Result<SensorSnapshot, String> = async {
-                let stdin = self.stdin.as_mut().ok_or("bridge stdin missing")?;
-                stdin
-                    .write_all(cmd_line.as_bytes())
-                    .await
-                    .map_err(|e| format!("bridge write error: {e}"))?;
-                stdin
-                    .flush()
-                    .await
-                    .map_err(|e| format!("bridge flush error: {e}"))?;
+            let res: Result<SensorSnapshot, String> =
+                match tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    let stdin = self.stdin.as_mut().ok_or("bridge stdin missing")?;
+                    stdin
+                        .write_all(cmd_line.as_bytes())
+                        .await
+                        .map_err(|e| format!("bridge write error: {e}"))?;
+                    stdin
+                        .flush()
+                        .await
+                        .map_err(|e| format!("bridge flush error: {e}"))?;
 
-                let stdout = self.stdout.as_mut().ok_or("bridge stdout missing")?;
-                let mut line = String::new();
-                let n = stdout
-                    .read_line(&mut line)
-                    .await
-                    .map_err(|e| format!("bridge read error: {e}"))?;
-                if n == 0 {
-                    return Err("lhm-bridge exited unexpectedly".to_string());
-                }
+                    let stdout = self.stdout.as_mut().ok_or("bridge stdout missing")?;
+                    let mut line = String::new();
+                    let n = stdout
+                        .read_line(&mut line)
+                        .await
+                        .map_err(|e| format!("bridge read error: {e}"))?;
+                    if n == 0 {
+                        return Err("lhm-bridge exited unexpectedly".to_string());
+                    }
 
-                let parsed: BridgeRaw =
-                    serde_json::from_str(&line).map_err(|e| format!("bridge json parse error: {e}"))?;
-                if !parsed.ok {
-                    return Err(parsed.err.unwrap_or_else(|| "lhm-bridge returned ok=false".into()));
-                }
+                    let parsed: BridgeRaw = serde_json::from_str(&line)
+                        .map_err(|e| format!("bridge json parse error: {e}"))?;
+                    if !parsed.ok {
+                        return Err(parsed
+                            .err
+                            .unwrap_or_else(|| "lhm-bridge returned ok=false".into()));
+                    }
 
-                Ok(SensorSnapshot {
-                    derived: parsed.derived,
-                    values: parsed.values,
-                    nics: parsed.nics,
-                    tree: parsed.tree.unwrap_or_default(),
+                    Ok(SensorSnapshot {
+                        derived: parsed.derived,
+                        values: parsed.values,
+                        nics: parsed.nics,
+                        tree: parsed.tree.unwrap_or_default(),
+                    })
                 })
-            }
-            .await;
+                .await
+                {
+                    Ok(inner) => inner,
+                    Err(_) => Err("lhm-bridge poll timed out after 10s".to_string()),
+                };
 
             if let Err(ref e) = res {
                 warn!("resetting lhm-bridge after error: {e}");

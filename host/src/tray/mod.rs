@@ -220,11 +220,16 @@ pub fn run_tray_loop(
                 shutdown.store(true, Ordering::Relaxed);
             } else if ev.id == startup_item.id() {
                 let target = !config.blocking_read().run_on_startup;
-                if set_run_on_startup(target).is_ok() {
-                    let mut cfg = config.blocking_write();
-                    cfg.run_on_startup = target;
-                    let _ = save_config(&config_path, &cfg);
-                    startup_item.set_checked(target);
+                match set_run_on_startup(target) {
+                    Ok(()) => {
+                        let mut cfg = config.blocking_write();
+                        cfg.run_on_startup = target;
+                        let _ = save_config(&config_path, &cfg);
+                        startup_item.set_checked(target);
+                    }
+                    Err(_) => {
+                        startup_item.set_checked(!target);
+                    }
                 }
             } else {
                 let new_rate = if ev.id == rate_250.id() {
@@ -248,7 +253,7 @@ pub fn run_tray_loop(
         }
 
         tick_count = tick_count.wrapping_add(1);
-        if tick_count % 20 == 0 {
+        if tick_count.is_multiple_of(20) {
             let st = device_status.blocking_read();
             let next_txt = if st.connected {
                 format!("ESP32: Connected ({})", st.port.as_deref().unwrap_or("USB"))

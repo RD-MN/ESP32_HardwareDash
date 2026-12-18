@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { DisplayCanvas } from '../components/DisplayCanvas';
 import type { DeviceStatus, Layout, Screen3Data } from '../types';
 
@@ -28,6 +28,22 @@ export function MirrorTab({
   onSwitchScreen,
 }: Props) {
   const [scale, setScale] = useState<number>(2);
+  const [hostWidth, setHostWidth] = useState<number>(640);
+  const hostRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    const measure = () => {
+      if (el.clientWidth > 0) setHostWidth(el.clientWidth);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const effectiveScale = Math.max(0.5, Math.min(scale, hostWidth / 320));
 
   return (
     <div class="glass-card">
@@ -61,18 +77,24 @@ export function MirrorTab({
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '20px', alignItems: 'flex-start' }}>
-        <DisplayCanvas
-          screenId={device.active_screen}
-          scale={scale}
-          layout={layout}
-          s1Data={s1Data}
-          s2Rows={s2Rows}
-          s3Data={s3Data}
-          downHistory={downHistory}
-          upHistory={upHistory}
-          sparkHistories={sparkHistories}
-          onSwitchScreen={onSwitchScreen}
-        />
+        <div
+          ref={hostRef}
+          class="canvas-host"
+          style={{ flex: '0 1 auto', width: '100%', maxWidth: `${320 * scale}px` }}
+        >
+          <DisplayCanvas
+            screenId={device.active_screen}
+            scale={effectiveScale}
+            layout={layout}
+            s1Data={s1Data}
+            s2Rows={s2Rows}
+            s3Data={s3Data}
+            downHistory={downHistory}
+            upHistory={upHistory}
+            sparkHistories={sparkHistories}
+            onSwitchScreen={onSwitchScreen}
+          />
+        </div>
 
         <div style={{ minWidth: '240px', flex: '1 1 240px' }}>
           <div class="pill" style={{ marginBottom: '10px', width: '100%', justifyContent: 'space-between' }}>

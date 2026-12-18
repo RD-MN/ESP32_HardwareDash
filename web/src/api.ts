@@ -55,11 +55,11 @@ export const api = {
     apiFetch<void>('/api/screen', { method: 'POST', body: JSON.stringify({ id }) }),
   sensors: () => apiFetch<HardwareNode[]>('/api/sensors'),
   sdLogs: () => apiFetch<SdFileEntry[]>('/api/sd/logs'),
-  sdReadText: async (name: string): Promise<string> => {
+  sdReadText: async (name: string, signal?: AbortSignal): Promise<string> => {
     const headers = new Headers();
     const pin = getSavedPin();
     if (pin) headers.set('X-Pin', pin);
-    const res = await fetch(`/api/sd/logs/${encodeURIComponent(name)}`, { headers });
+    const res = await fetch(`/api/sd/logs/${encodeURIComponent(name)}`, { headers, signal });
     if (res.status === 401) throw new UnauthorizedError();
     if (!res.ok) {
       const txt = await res.text();

@@ -38,8 +38,30 @@ export function EditorTab({
   const [gridSnap, setGridSnap] = useState<number>(4);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [hostWidth, setHostWidth] = useState<number>(640);
+  const canvasHostRef = useRef<HTMLDivElement>(null);
   const debounceRef = useRef<number | null>(null);
   const lastVerRef = useRef<number>(layout.ver);
+
+  useEffect(() => {
+    const el = canvasHostRef.current;
+    if (!el) return;
+    const measure = () => {
+      if (el.clientWidth > 0) setHostWidth(el.clientWidth);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current !== null) clearTimeout(debounceRef.current);
+    };
+  }, []);
+
+  const canvasScale = Math.max(0.5, Math.min(2, hostWidth / 320));
 
   useEffect(() => {
     // Only reset draft when layout version changes externally (e.g. Reset Default), not on local previews
@@ -48,6 +70,12 @@ export function EditorTab({
       setDraft(layout);
     }
   }, [layout]);
+
+  const parseNumInput = (raw: string, onValid: (n: number) => void) => {
+    if (raw.trim() === '') return;
+    const n = Number(raw);
+    if (Number.isFinite(n)) onValid(n);
+  };
 
   const pushDraft = (next: Layout) => {
     lastVerRef.current = next.ver;
@@ -80,7 +108,7 @@ export function EditorTab({
     const origY = w.y;
     const origW = w.w;
     const origH = w.h;
-    const scale = 2;
+    const scale = canvasScale;
 
     const onMove = (ev: PointerEvent) => {
       const dx = (ev.clientX - startX) / scale;
@@ -212,20 +240,22 @@ export function EditorTab({
           {statusMsg && <span class="pill">{statusMsg}</span>}
         </div>
 
-        <DisplayCanvas
-          screenId={0}
-          scale={2}
-          layout={draft}
-          s1Data={s1Data}
-          s2Rows={[]}
-          s3Data={s3Data}
-          downHistory={[]}
-          upHistory={[]}
-          sparkHistories={sparkHistories}
-          selectedId={selectedId}
-          gridSnap={gridSnap}
-          onWidgetPointerDown={onPointerDown}
-        />
+        <div ref={canvasHostRef} class="canvas-host" style={{ maxWidth: '640px' }}>
+          <DisplayCanvas
+            screenId={0}
+            scale={canvasScale}
+            layout={draft}
+            s1Data={s1Data}
+            s2Rows={[]}
+            s3Data={s3Data}
+            downHistory={[]}
+            upHistory={[]}
+            sparkHistories={sparkHistories}
+            selectedId={selectedId}
+            gridSnap={gridSnap}
+            onWidgetPointerDown={onPointerDown}
+          />
+        </div>
 
         <div style={{ marginTop: '12px' }} class="row">
           <div class="field" style={{ marginBottom: 0 }}>
@@ -274,7 +304,9 @@ export function EditorTab({
                 <input
                   type="number"
                   value={selected.x}
-                  onInput={(e) => updateWidget(selected.id, { x: Number((e.target as HTMLInputElement).value) })}
+                  onInput={(e) =>
+                    parseNumInput((e.target as HTMLInputElement).value, (n) => updateWidget(selected.id, { x: n }))
+                  }
                 />
               </div>
               <div class="field">
@@ -282,7 +314,9 @@ export function EditorTab({
                 <input
                   type="number"
                   value={selected.y}
-                  onInput={(e) => updateWidget(selected.id, { y: Number((e.target as HTMLInputElement).value) })}
+                  onInput={(e) =>
+                    parseNumInput((e.target as HTMLInputElement).value, (n) => updateWidget(selected.id, { y: n }))
+                  }
                 />
               </div>
               <div class="field">
@@ -290,7 +324,9 @@ export function EditorTab({
                 <input
                   type="number"
                   value={selected.w}
-                  onInput={(e) => updateWidget(selected.id, { w: Number((e.target as HTMLInputElement).value) })}
+                  onInput={(e) =>
+                    parseNumInput((e.target as HTMLInputElement).value, (n) => updateWidget(selected.id, { w: n }))
+                  }
                 />
               </div>
               <div class="field">
@@ -298,7 +334,9 @@ export function EditorTab({
                 <input
                   type="number"
                   value={selected.h}
-                  onInput={(e) => updateWidget(selected.id, { h: Number((e.target as HTMLInputElement).value) })}
+                  onInput={(e) =>
+                    parseNumInput((e.target as HTMLInputElement).value, (n) => updateWidget(selected.id, { h: n }))
+                  }
                 />
               </div>
             </div>
@@ -401,7 +439,11 @@ export function EditorTab({
                   <input
                     type="number"
                     value={selected.min ?? 0}
-                    onInput={(e) => updateWidget(selected.id, { min: Number((e.target as HTMLInputElement).value) })}
+                    onInput={(e) =>
+                      parseNumInput((e.target as HTMLInputElement).value, (n) =>
+                        updateWidget(selected.id, { min: n })
+                      )
+                    }
                   />
                 </div>
                 <div class="field">
@@ -409,7 +451,11 @@ export function EditorTab({
                   <input
                     type="number"
                     value={selected.max ?? 100}
-                    onInput={(e) => updateWidget(selected.id, { max: Number((e.target as HTMLInputElement).value) })}
+                    onInput={(e) =>
+                      parseNumInput((e.target as HTMLInputElement).value, (n) =>
+                        updateWidget(selected.id, { max: n })
+                      )
+                    }
                   />
                 </div>
               </div>

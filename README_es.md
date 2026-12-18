@@ -49,9 +49,9 @@
 
 - **3 Pantallas Táctiles en el ESP32:** Panel editable (`Pantalla 1`), lista de sensores fijados (`Pantalla 2`, hasta 24 filas) y monitor de red estilo Administrador de Tareas (`Pantalla 3`).
 - **Protocolo Serie NDJSON + CRC-8/MAXIM:** Velocidad por defecto de `460800` baudios (también soporta `115200`) con autodetección CH340/CP210x/FTDI y validación por handshake `hello`/`hello_ack`.
-- **Editor Visual en Vivo (Pantalla 1):** Arrastra, redimensiona, ajusta a cuadrícula, vincula sensores, configura umbrales de color y elige fondos integrados en flash (`Slate`, `Obsidian Gold` o color sólido) hasta 24 widgets, guardando en LittleFS (`/config.json`) del ESP32.
+- **Editor Visual en Vivo (Pantalla 1):** Arrastra, redimensiona, ajusta a cuadrícula, vincula sensores, configura umbrales de color y elige fondos integrados en flash (`Slate`, `Obsidian Gold` o color sólido) hasta 24 widgets, guardando en LittleFS (`/layout.json`) del ESP32.
 - **Registro Circular ("Bucle") en microSD de 2 GB:** Escribe archivos CSV rotativos de 4 MB con tope de `1800 MB` y `events.log` rotativo de `1 MB`, borrando automáticamente los más antiguos y sin bloquear si no hay tarjeta SD.
-- **Retroiluminación Controlada por Serie:** Atenúa y apaga la pantalla cuando dejan de llegar datos del host, sirviendo como indicador visual de desconexión.
+- **Retroiluminación y Reposo Controlados por Serie:** Atenúa el PWM y pone el panel ILI9341 en reposo (`DISPOFF`/`SLPIN`) cuando dejan de llegar datos del host, sirviendo como indicador visual de desconexión.
 
 ```mermaid
 flowchart LR
@@ -124,7 +124,7 @@ Al iniciar, el host busca puertos serie disponibles (priorizando `CH340`, `CP210
 - **Pantalla 1 (Dashboard Principal):** Widgets editables (etiquetas, arcos, barras, sparklines, reloj, paneles) sincronizados desde la Web UI.
 - **Pantalla 2 (Sensores Clave):** Lista desplazable de hasta 24 sensores fijados (`cpu_percent`, `cpu_temp`, `cpu_watt`, `gpu_*`, `fps`, `ram_used`, `vram_used`, `cpu_rpm`, `case_rpm` por defecto).
 - **Pantalla 3 (Monitor de Red):** Tarjetas de descarga y subida con velocidad actual, pico máximo, nombre del adaptador y gráfica histórica de 60 puntos.
-- **Aviso por Retroiluminación:** Tocar la pantalla **no** la despierta. Tras `30s` sin paquetes válidos baja al `15%`, y tras `60s` se apaga hasta que vuelva la telemetría serie.
+- **Aviso por Retroiluminación:** Tocar la pantalla **no** la despierta. Tras `30s` sin paquetes válidos baja al `15%`, y tras `60s` se apaga y el panel entra en reposo (`DISPOFF`/`SLPIN`) hasta que vuelva la telemetría serie.
 
 ### Bandeja de Windows y ESP32 Web UI (`http://127.0.0.1:8787`)
 

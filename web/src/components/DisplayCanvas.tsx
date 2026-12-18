@@ -448,9 +448,9 @@ export function DisplayCanvas({
                   Waiting for pinned sensors...
                 </div>
               ) : (
-                s2Rows.map(([name, val]) => (
+                s2Rows.map(([name, val], idx) => (
                   <div
-                    key={name}
+                    key={`${name}-${idx}`}
                     style={{
                       display: 'flex',
                       justifyContent: 'space-between',

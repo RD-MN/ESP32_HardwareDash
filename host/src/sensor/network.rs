@@ -15,10 +15,21 @@ const VIRTUAL_ADAPTER_TOKENS: &[&str] = &[
     "npcap",
     "pcap",
     "wan",
+    "filter",
+    "qos packet scheduler",
+    "lightweight",
+    "wfp ",
+    "kernel",
+    "depurador",
+    "*",
 ];
 
 pub fn is_physical_nic(name: &str) -> bool {
-    let low = name.to_ascii_lowercase();
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
     !VIRTUAL_ADAPTER_TOKENS.iter().any(|tok| low.contains(tok))
 }
 
@@ -111,6 +122,14 @@ mod tests {
         assert!(!is_physical_nic("vEthernet (WSL (Hyper-V firewall))"));
         assert!(!is_physical_nic("VMware Virtual Ethernet Adapter"));
         assert!(!is_physical_nic("Npcap Loopback Adapter"));
+        assert!(!is_physical_nic("Ethernet 5-WFP Native MAC Layer LightWeight Filter-0000"));
+        assert!(!is_physical_nic("Ethernet 5-QoS Packet Scheduler-0000"));
+        assert!(!is_physical_nic("Conexión de área local* 1"));
+        assert!(!is_physical_nic("Ethernet (depurador de kernel)"));
+        assert!(!is_physical_nic(""));
+        assert!(!is_physical_nic("   "));
+        assert!(is_physical_nic("Ethernet 5"));
+        assert!(is_physical_nic("Wi-Fi 3"));
         assert!(is_physical_nic("Realtek Gaming GbE Family Controller"));
         assert!(is_physical_nic("Intel(R) Wi-Fi 6 AX200"));
     }

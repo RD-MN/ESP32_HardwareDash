@@ -90,7 +90,7 @@ export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }:
             placeholder="Filter sensor or hardware..."
             value={search}
             onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
-            style={{ width: '240px' }}
+            style={{ flex: '1 1 180px', maxWidth: '260px', width: '100%' }}
           />
         </div>
       </div>
@@ -118,6 +118,7 @@ export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }:
                 <summary style={{ cursor: 'pointer', fontWeight: 700, fontSize: '13.5px', padding: '4px 0' }}>
                   {node.hw} <span style={{ color: 'var(--muted)', fontWeight: 500 }}>({node.hw_type})</span>
                 </summary>
+                <div class="table-scroll">
                 <table class="sensor-table">
                   <thead>
                     <tr>
@@ -140,10 +141,10 @@ export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }:
                             <div class="mono" style={{ fontSize: '11px', color: 'var(--muted)' }}>{s.key}</div>
                           </td>
                           <td style={{ color: 'var(--muted)' }}>{s.type}</td>
-                          <td class="mono" style={{ fontWeight: 700 }}>
+                          <td class="mono" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
                             {val} {s.unit}
                           </td>
-                          <td class="mono" style={{ color: 'var(--muted)', fontSize: '12px' }}>
+                          <td class="mono" style={{ color: 'var(--muted)', fontSize: '12px', whiteSpace: 'nowrap' }}>
                             {st.min} / {st.max}
                           </td>
                           <td>
@@ -165,6 +166,7 @@ export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }:
                     })}
                   </tbody>
                 </table>
+                </div>
               </details>
             );
           })}

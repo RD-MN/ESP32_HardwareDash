@@ -1,7 +1,7 @@
 [Setup]
 AppId={{8a7c41d3-2f95-4b10-9c4b-7d2e8f1a3c91}
 AppName=ESP32 Hardware Monitor
-AppVersion=2.0.0
+AppVersion=2.0.1
 AppPublisher=RD-MN
 DefaultDirName={autopf}\ESP32 Hardware Monitor
 DefaultGroupName=ESP32 Hardware Monitor

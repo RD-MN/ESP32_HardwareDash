@@ -272,39 +272,50 @@ int SdRingLogger::read_chunk(const char* filename, uint32_t offset, uint8_t* out
 namespace {
 bool wipe_dir_recursive(const char* dir_path, uint8_t depth) {
     if (depth > 6) return false;
-    File dir = SD.open(dir_path);
-    if (!dir || !dir.isDirectory()) {
-        if (dir) dir.close();
-        return false;
-    }
 
-    char child[96];
-    while (true) {
-        File entry = dir.openNextFile();
-        if (!entry) break;
-        bool is_dir = entry.isDirectory();
-        const char* raw_name = entry.name();
-        const char* base = strrchr(raw_name, '/');
-        base = base ? base + 1 : raw_name;
-        if (strcmp(dir_path, "/") == 0) {
-            snprintf(child, sizeof(child), "/%s", base);
-        } else {
-            snprintf(child, sizeof(child), "%s/%s", dir_path, base);
+    for (uint16_t iter = 0; iter < 512; ++iter) {
+        File dir = SD.open(dir_path);
+        if (!dir || !dir.isDirectory()) {
+            if (dir) dir.close();
+            return false;
         }
-        entry.close();
 
-        if (!base[0] || strcmp(base, ".") == 0 || strcmp(base, "..") == 0) {
-            continue;
+        char child[96]{};
+        bool found = false;
+        bool is_dir = false;
+        while (true) {
+            File entry = dir.openNextFile();
+            if (!entry) break;
+            const char* raw_name = entry.name();
+            const char* base = strrchr(raw_name, '/');
+            base = base ? base + 1 : raw_name;
+            is_dir = entry.isDirectory();
+            if (base[0] && strcmp(base, ".") != 0 && strcmp(base, "..") != 0) {
+                if (strcmp(dir_path, "/") == 0) {
+                    snprintf(child, sizeof(child), "/%s", base);
+                } else {
+                    snprintf(child, sizeof(child), "%s/%s", dir_path, base);
+                }
+                found = true;
+                entry.close();
+                break;
+            }
+            entry.close();
+        }
+        dir.close();
+
+        if (!found) {
+            return true;
         }
         if (is_dir) {
-            wipe_dir_recursive(child, depth + 1);
-            SD.rmdir(child);
-        } else {
-            SD.remove(child);
+            if (!wipe_dir_recursive(child, depth + 1) || !SD.rmdir(child)) {
+                return false;
+            }
+        } else if (!SD.remove(child)) {
+            return false;
         }
     }
-    dir.close();
-    return true;
+    return false;
 }
 } // namespace
 

@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 // Firmware identity
-constexpr const char* FW_VERSION = "2.0.0";
+constexpr const char* FW_VERSION = "2.0.1";
 constexpr uint8_t PROTO_VERSION = 2;
 constexpr const char* BOARD_NAME = "ESP32-2432S028R";
 

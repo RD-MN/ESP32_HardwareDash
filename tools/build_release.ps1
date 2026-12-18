@@ -42,7 +42,7 @@ Copy-Item $BootApp0 $FwStage -Force
 Copy-Item (Join-Path $PioBuild 'firmware.bin') $FwStage -Force
 
 @"
-ESP32-2432S028R Hardware Monitor v2.0.0 Firmware
+ESP32-2432S028R Hardware Monitor v2.0.1 Firmware
 ===============================================
 Flash via esptool.py (replace COM9 with your port):
 

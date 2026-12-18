@@ -52,7 +52,7 @@ void SerialProtocol::poll(uint32_t now_ms) {
 }
 
 bool SerialProtocol::verify_frame_crc(const char* raw, size_t len, JsonDocument& doc) {
-    if (!doc["crc"].is<uint8_t>()) return true;
+    if (!doc["crc"].is<uint8_t>()) return false;
     uint8_t expected = doc["crc"].as<uint8_t>();
     if (!raw || len < 10) return false;
 
@@ -167,15 +167,22 @@ void SerialProtocol::handle_hello(JsonDocument& doc, uint32_t now_ms) {
 }
 
 void SerialProtocol::handle_tick(JsonDocument& doc, uint32_t now_ms) {
-    if (base_unix_ts_ == 0 && doc["ts"].is<uint32_t>()) {
+    if (doc["ts"].is<uint32_t>()) {
         uint32_t ts = doc["ts"] | 0U;
         if (ts > 0) {
+            bool need_clock_update = (base_unix_ts_ == 0);
+            int32_t new_tz = doc["tz"] | tz_offset_sec_;
+            if (new_tz != tz_offset_sec_) {
+                need_clock_update = true;
+            }
             base_unix_ts_ = ts;
             sync_millis_ = now_ms;
-            tz_offset_sec_ = doc["tz"] | 0;
-            uint8_t hh = 0, mm = 0;
-            local_hm(now_ms, hh, mm);
-            ui_->update_clock(hh, mm);
+            tz_offset_sec_ = new_tz;
+            if (need_clock_update) {
+                uint8_t hh = 0, mm = 0;
+                local_hm(now_ms, hh, mm);
+                ui_->update_clock(hh, mm);
+            }
         }
     }
 
@@ -249,7 +256,9 @@ void SerialProtocol::handle_cfg_set(const char* raw, size_t len, JsonDocument& d
     cfg_->dim_sec = doc["dim_sec"] | cfg_->dim_sec;
     cfg_->off_sec = doc["off_sec"] | cfg_->off_sec;
     cfg_->bri = doc["bri"] | cfg_->bri;
+    if (cfg_->bri > 100) cfg_->bri = 100;
     cfg_->dim_bri = doc["dim_bri"] | cfg_->dim_bri;
+    if (cfg_->dim_bri > 100) cfg_->dim_bri = 100;
     cfg_->sd_sec = doc["sd_sec"] | cfg_->sd_sec;
 
     bl_->configure(cfg_->dim_sec, cfg_->off_sec, cfg_->bri, cfg_->dim_bri);
@@ -262,7 +271,8 @@ void SerialProtocol::handle_sd_get(JsonDocument& doc) {
     uint32_t offset = doc["off"] | 0U;
     uint16_t seq = doc["seq"] | 0;
 
-    uint8_t raw_buf[512];
+    // Static buffers (1024 B) fit dram0_0_seg & keep 8KB loopTask stack safe while 2x speeding up SD downloads
+    static uint8_t raw_buf[1024];
     int n = sd_->read_chunk(filename, offset, raw_buf, sizeof(raw_buf));
     if (n < 0) {
         send_ack("sd_err", seq, false, "open_failed");
@@ -277,7 +287,7 @@ void SerialProtocol::handle_sd_get(JsonDocument& doc) {
         return;
     }
 
-    unsigned char b64[720];
+    static unsigned char b64[1400];
     size_t b64_len = 0;
     mbedtls_base64_encode(b64, sizeof(b64), &b64_len, raw_buf, static_cast<size_t>(n));
     b64[b64_len] = '\0';

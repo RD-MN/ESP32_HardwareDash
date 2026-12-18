@@ -337,7 +337,7 @@ mod tests {
 
         // Verify firmware's zero-stack raw prefix + '}' CRC8 calculation
         let tag_pos = framed.rfind(",\"crc\":").unwrap();
-        let mut stripped = framed[..tag_pos].as_bytes().to_vec();
+        let mut stripped = framed.as_bytes()[..tag_pos].to_vec();
         stripped.push(b'}');
         let got_crc = framed[tag_pos + 7..framed.len() - 1].parse::<u8>().unwrap();
         assert_eq!(got_crc, crc8_maxim(&stripped));

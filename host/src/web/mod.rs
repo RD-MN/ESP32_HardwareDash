@@ -90,6 +90,49 @@ async fn serve_static(uri: Uri) -> Response {
     }
 }
 
+fn ct_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+pub fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
+    validate_layout(&cfg.layout)?;
+    if cfg.port == 0 {
+        return Err("port must be non-zero".into());
+    }
+    if !matches!(cfg.baud_rate, 115_200 | 460_800) {
+        return Err(format!("unsupported baud_rate {}", cfg.baud_rate));
+    }
+    if !(250..=60_000).contains(&cfg.poll_ms) {
+        return Err("poll_ms must be between 250 and 60000".into());
+    }
+    if cfg.bri > 100 || cfg.dim_bri > 100 {
+        return Err("brightness percentages must be <= 100".into());
+    }
+    if let Some(pin) = cfg.lan_pin.as_deref().filter(|p| !p.is_empty()) {
+        if !(4..=8).contains(&pin.len()) || !pin.chars().all(|c| c.is_ascii_digit()) {
+            return Err("lan_pin must be 4-8 digits".into());
+        }
+    }
+    Ok(())
+}
+
+pub fn content_type_for_sd_file(name: &str) -> &'static str {
+    if name.ends_with(".log") {
+        "text/plain; charset=utf-8"
+    } else {
+        "text/csv; charset=utf-8"
+    }
+}
+
 pub async fn pin_auth_middleware(
     State(state): State<Arc<AppState>>,
     req: Request,
@@ -102,11 +145,12 @@ pub async fn pin_auth_middleware(
 
     if lan_enabled {
         if let Some(expected_pin) = lan_pin.filter(|p| !p.is_empty()) {
+            // Fail closed if peer address is missing
             let is_loopback = req
                 .extensions()
                 .get::<ConnectInfo<SocketAddr>>()
                 .map(|ci| ci.0.ip().is_loopback())
-                .unwrap_or(true);
+                .unwrap_or(false);
 
             if !is_loopback {
                 let header_pin = req
@@ -125,7 +169,7 @@ pub async fn pin_auth_middleware(
                     })
                     .unwrap_or("");
 
-                if header_pin != expected_pin && query_pin != expected_pin {
+                if !ct_eq(header_pin, &expected_pin) && !ct_eq(query_pin, &expected_pin) {
                     return (StatusCode::UNAUTHORIZED, "Invalid or missing LAN PIN").into_response();
                 }
             }
@@ -160,7 +204,7 @@ async fn put_config(
     State(state): State<Arc<AppState>>,
     Json(mut new_cfg): Json<AppConfig>,
 ) -> Result<Json<AppConfig>, (StatusCode, String)> {
-    if let Err(e) = validate_layout(&new_cfg.layout) {
+    if let Err(e) = validate_app_config(&new_cfg) {
         return Err((StatusCode::BAD_REQUEST, e));
     }
     let (reconnect_serial, startup_changed) = {
@@ -312,7 +356,11 @@ async fn get_sd_log_file(
     let mut resp = data.into_response();
     resp.headers_mut().insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_static("text/csv; charset=utf-8"),
+        HeaderValue::from_static(content_type_for_sd_file(&name)),
+    );
+    resp.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
     );
     if let Ok(hv) = HeaderValue::from_str(&disp) {
         resp.headers_mut().insert(header::CONTENT_DISPOSITION, hv);
@@ -395,10 +443,10 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<AppState>) {
                                     let _ = state.serial_tx.send(SerialCommand::SwitchScreen(id)).await;
                                     let _ = state.ws_tx.send(WsEvent::Screen { id });
                                 }
-                                WsInbound::LayoutPreview { layout } => {
-                                    if validate_layout(&layout).is_ok() {
-                                        let _ = state.serial_tx.send(SerialCommand::PreviewLayout(layout)).await;
-                                    }
+                                WsInbound::LayoutPreview { layout }
+                                    if validate_layout(&layout).is_ok() =>
+                                {
+                                    let _ = state.serial_tx.send(SerialCommand::PreviewLayout(layout)).await;
                                 }
                                 _ => {}
                             }
@@ -423,9 +471,11 @@ mod tests {
     use tower::ServiceExt;
 
     fn test_state(lan_enabled: bool, lan_pin: Option<&str>) -> Arc<AppState> {
-        let mut cfg = AppConfig::default();
-        cfg.lan_enabled = lan_enabled;
-        cfg.lan_pin = lan_pin.map(str::to_string);
+        let cfg = AppConfig {
+            lan_enabled,
+            lan_pin: lan_pin.map(str::to_string),
+            ..Default::default()
+        };
         let (serial_tx, _) = mpsc::channel(8);
         let (ws_tx, _) = broadcast::channel(8);
         Arc::new(AppState {
@@ -507,7 +557,40 @@ mod tests {
         req_wipe_no_pin
             .extensions_mut()
             .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 50000))));
-        let res4 = app.oneshot(req_wipe_no_pin).await.unwrap();
+        let res4 = app.clone().oneshot(req_wipe_no_pin).await.unwrap();
         assert_eq!(res4.status(), StatusCode::UNAUTHORIZED);
+
+        // Missing ConnectInfo fails closed (401)
+        let req_missing_ci = Request::builder().uri("/api/config").body(Body::empty()).unwrap();
+        let res5 = app.oneshot(req_missing_ci).await.unwrap();
+        assert_eq!(res5.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn config_validation_and_sd_mime_checks() {
+        let valid = AppConfig::default();
+        assert!(validate_app_config(&valid).is_ok());
+
+        let bad_port = AppConfig { port: 0, ..AppConfig::default() };
+        assert!(validate_app_config(&bad_port).is_err());
+
+        let bad_bri = AppConfig { bri: 101, ..AppConfig::default() };
+        assert!(validate_app_config(&bad_bri).is_err());
+
+        let bad_poll = AppConfig { poll_ms: 100, ..AppConfig::default() };
+        assert!(validate_app_config(&bad_poll).is_err());
+
+        let bad_baud = AppConfig { baud_rate: 9600, ..AppConfig::default() };
+        assert!(validate_app_config(&bad_baud).is_err());
+
+        let bad_pin = AppConfig { lan_pin: Some("12ab".into()), ..AppConfig::default() };
+        assert!(validate_app_config(&bad_pin).is_err());
+
+        let ok_pin = AppConfig { lan_pin: Some("123456".into()), ..AppConfig::default() };
+        assert!(validate_app_config(&ok_pin).is_ok());
+
+        assert_eq!(content_type_for_sd_file("events.log"), "text/plain; charset=utf-8");
+        assert_eq!(content_type_for_sd_file("events.prev.log"), "text/plain; charset=utf-8");
+        assert_eq!(content_type_for_sd_file("log_000001.csv"), "text/csv; charset=utf-8");
     }
 }

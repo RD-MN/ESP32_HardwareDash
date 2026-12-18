@@ -143,14 +143,23 @@ pub fn resolve_config_path() -> PathBuf {
 }
 
 pub fn load_config(path: &Path) -> AppConfig {
-    if let Ok(raw) = std::fs::read_to_string(path) {
-        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw) {
-            if cfg.layout.ver < 3 {
-                cfg.layout = default_v1_layout();
-                let _ = save_config(path, &cfg);
+    match std::fs::read_to_string(path) {
+        Ok(raw) => match serde_json::from_str::<AppConfig>(&raw) {
+            Ok(mut cfg) => {
+                if cfg.layout.ver < 3 {
+                    cfg.layout = default_v1_layout();
+                    let _ = save_config(path, &cfg);
+                }
+                return cfg;
             }
-            return cfg;
+            Err(e) => {
+                tracing::warn!("failed to parse {}: {e}; using defaults", path.display());
+            }
+        },
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!("failed to read {}: {e}; using defaults", path.display());
         }
+        Err(_) => {}
     }
     AppConfig::default()
 }

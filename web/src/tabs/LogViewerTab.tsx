@@ -100,6 +100,17 @@ export function LogViewerTab() {
   const [hasLoaded, setHasLoaded] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const inFlightRef = useRef(false);
+  const reqIdRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const cancelPending = () => {
+    reqIdRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    inFlightRef.current = false;
+  };
+
+  useEffect(() => cancelPending, []);
 
   const filterFiles = (all: SdFileEntry[], kind: LogKind): SdFileEntry[] => {
     if (kind === 'telemetry') {
@@ -130,8 +141,10 @@ export function LogViewerTab() {
   };
 
   const selectKind = async (kind: LogKind) => {
+    cancelPending();
     setLogKind(kind);
     setHasLoaded(false);
+    setLoadingContent(false);
     setTelemRows([]);
     setEventRows([]);
     setShowAllRows(false);
@@ -141,13 +154,17 @@ export function LogViewerTab() {
   const fetchLogContent = async (kind: LogKind, file: string, silent: boolean) => {
     if (!file || inFlightRef.current) return;
     inFlightRef.current = true;
+    const reqId = ++reqIdRef.current;
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     if (!silent) {
       setLoadingContent(true);
       setErr(null);
       setShowAllRows(false);
     }
     try {
-      const text = await api.sdReadText(file);
+      const text = await api.sdReadText(file, ctrl.signal);
+      if (reqId !== reqIdRef.current) return;
       if (kind === 'telemetry') {
         setTelemRows(parseTelemetryCsv(text));
         setEventRows([]);
@@ -158,8 +175,11 @@ export function LogViewerTab() {
       setErr(null);
       setHasLoaded(true);
     } catch (e) {
+      if (e instanceof DOMException && e.name === 'AbortError') return;
+      if (reqId !== reqIdRef.current) return;
       setErr(e instanceof Error ? e.message : 'Failed to load log file');
     } finally {
+      if (abortRef.current === ctrl) abortRef.current = null;
       inFlightRef.current = false;
       if (!silent) setLoadingContent(false);
     }
@@ -172,11 +192,25 @@ export function LogViewerTab() {
 
   useEffect(() => {
     if (!autoRefresh || !hasLoaded || !logKind || !selectedFile) return;
-    const timer = window.setInterval(() => {
-      if (document.hidden || inFlightRef.current) return;
-      void fetchLogContent(logKind, selectedFile, true);
-    }, 5000);
-    return () => window.clearInterval(timer);
+    let cancelled = false;
+    let timerId: number | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      timerId = window.setTimeout(async () => {
+        if (cancelled) return;
+        if (!document.hidden && !inFlightRef.current) {
+          await fetchLogContent(logKind, selectedFile, true);
+        }
+        scheduleNext();
+      }, 5000);
+    };
+
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
   }, [autoRefresh, hasLoaded, logKind, selectedFile]);
 
   const visibleFiles = logKind ? filterFiles(files, logKind) : [];
@@ -216,13 +250,15 @@ export function LogViewerTab() {
             <select
               value={selectedFile}
               onChange={(e) => {
+                cancelPending();
                 setSelectedFile((e.target as HTMLSelectElement).value);
                 setHasLoaded(false);
+                setLoadingContent(false);
                 setTelemRows([]);
                 setEventRows([]);
                 setShowAllRows(false);
               }}
-              style={{ minWidth: '240px' }}
+              style={{ flex: '1 1 200px', minWidth: '180px' }}
               disabled={loadingList || visibleFiles.length === 0}
             >
               {visibleFiles.length === 0 ? (
@@ -271,7 +307,7 @@ export function LogViewerTab() {
           )}
 
           {logKind === 'telemetry' && telemRows.length > 0 && (
-            <div style={{ overflowX: 'auto' }}>
+            <div class="table-scroll">
               <table class="sensor-table">
                 <thead>
                   <tr>
@@ -289,14 +325,14 @@ export function LogViewerTab() {
                       <td class="mono" style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>
                         {formatLocalTime(r.unixTs)}
                       </td>
-                      <td class="mono">
+                      <td class="mono" style={{ whiteSpace: 'nowrap' }}>
                         {r.cpuPct}% · {r.cpuTemp}°C · {r.cpuW}W
                       </td>
-                      <td class="mono">
+                      <td class="mono" style={{ whiteSpace: 'nowrap' }}>
                         {r.gpuPct}% · {r.gpuTemp}°C · {r.gpuW}W
                       </td>
-                      <td class="mono">{r.fps}</td>
-                      <td class="mono">
+                      <td class="mono" style={{ whiteSpace: 'nowrap' }}>{r.fps}</td>
+                      <td class="mono" style={{ whiteSpace: 'nowrap' }}>
                         {r.ramMb} / {r.vramMb} MB
                       </td>
                       <td class="mono" style={{ whiteSpace: 'nowrap' }}>
@@ -312,7 +348,7 @@ export function LogViewerTab() {
           )}
 
           {logKind === 'events' && eventRows.length > 0 && (
-            <div style={{ overflowX: 'auto' }}>
+            <div class="table-scroll">
               <table class="sensor-table">
                 <thead>
                   <tr>
@@ -340,7 +376,7 @@ export function LogViewerTab() {
                           {ev.level}
                         </span>
                       </td>
-                      <td class="mono" style={{ fontSize: '12.5px' }}>{ev.message}</td>
+                      <td class="mono" style={{ fontSize: '12.5px', whiteSpace: 'nowrap' }}>{ev.message}</td>
                     </tr>
                   ))}
                 </tbody>
