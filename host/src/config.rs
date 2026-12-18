@@ -1,7 +1,13 @@
 use crate::protocol::{default_v1_layout, Layout};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SlotMapping {
@@ -283,18 +289,61 @@ pub fn load_config(path: &Path) -> AppConfig {
     AppConfig::default()
 }
 
-pub fn save_config(path: &Path, cfg: &AppConfig) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+#[cfg(windows)]
+fn atomic_replace(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+    let tmp_w: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
+    let dst_w: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+    let ok = unsafe {
+        MoveFileExW(
+            tmp_w.as_ptr(),
+            dst_w.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
     }
-    let tmp = path.with_extension("json.tmp");
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn atomic_replace(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::rename(tmp, dst)
+}
+
+pub fn save_config(path: &Path, cfg: &AppConfig) -> std::io::Result<()> {
+    let _guard = SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!("config.{}.{seq}.tmp", std::process::id()));
     let data = serde_json::to_string_pretty(cfg)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(&tmp, data)?;
-    if path.exists() {
-        let _ = std::fs::remove_file(path);
+
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        if let Err(e) = f.write_all(data.as_bytes()).and_then(|()| f.sync_all()) {
+            drop(f);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
     }
-    std::fs::rename(tmp, path)
+
+    if let Err(e) = atomic_replace(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -332,5 +381,27 @@ mod tests {
         assert_eq!(parsed.baud_rate, 460_800);
         assert_eq!(parsed.pinned_sensors.len(), 12);
         assert_eq!(parsed.layout.bg, "obsidian_gold");
+    }
+
+    #[test]
+    fn save_config_is_atomic_and_load_backs_up_corrupt() {
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("esp32_hwm_atomic_{uniq}"));
+        let cfg_path = dir.join("config.json");
+
+        let mut cfg = AppConfig { bri: 80, ..AppConfig::default() };
+        save_config(&cfg_path, &cfg).unwrap();
+        cfg.bri = 55;
+        save_config(&cfg_path, &cfg).unwrap();
+        let loaded = load_config(&cfg_path);
+        assert_eq!(loaded.bri, 55);
+
+        // Corrupt file gets backed up to config.json.bak
+        std::fs::write(&cfg_path, "{broken json").unwrap();
+        let fallback = load_config(&cfg_path);
+        assert_eq!(fallback.bri, 100);
+        assert!(dir.join("config.json.bak").exists());
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

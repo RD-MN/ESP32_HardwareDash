@@ -41,6 +41,7 @@ pub enum WsEvent {
 pub struct AppState {
     pub config_path: PathBuf,
     pub config: Arc<RwLock<AppConfig>>,
+    pub config_write_lock: tokio::sync::Mutex<()>,
     pub snapshot: RwLock<SensorSnapshot>,
     pub latest_s1: RwLock<HashMap<String, serde_json::Value>>,
     pub latest_s2: RwLock<Vec<[String; 2]>>,
@@ -51,6 +52,7 @@ pub struct AppState {
     pub ws_tx: broadcast::Sender<WsEvent>,
     pub all_sensors_subs: AtomicUsize,
     pub pin_failures: Mutex<HashMap<IpAddr, (u32, Instant)>>,
+    pub shutdown_tx: tokio::sync::watch::Sender<bool>,
 }
 
 #[derive(RustEmbed)]
@@ -349,9 +351,12 @@ struct StatusResponse {
 async fn get_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> {
     let device = state.device_status.read().await.clone();
     let nics = state.nics_available.read().await.clone();
+    let ports = tokio::task::spawn_blocking(list_available_ports)
+        .await
+        .unwrap_or_default();
     Json(StatusResponse {
         device,
-        ports: list_available_ports(),
+        ports,
         nics,
     })
 }
@@ -381,6 +386,7 @@ async fn put_config(
     State(state): State<Arc<AppState>>,
     Json(mut new_cfg): Json<AppConfig>,
 ) -> Result<Json<ConfigResponse>, (StatusCode, String)> {
+    let _write_guard = state.config_write_lock.lock().await;
     let (reconnect_serial, startup_changed, existing_pin) = {
         let cur = state.config.read().await;
         (
@@ -398,7 +404,11 @@ async fn put_config(
         return Err((StatusCode::BAD_REQUEST, e));
     }
     if startup_changed {
-        if let Err(e) = crate::tray::set_run_on_startup(new_cfg.run_on_startup) {
+        let enable = new_cfg.run_on_startup;
+        let res = tokio::task::spawn_blocking(move || crate::tray::set_run_on_startup(enable))
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("autostart task failed: {e}")))?;
+        if let Err(e) = res {
             return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("autostart failed: {e}")));
         }
     }
@@ -406,7 +416,11 @@ async fn put_config(
         new_cfg.pinned_sensors.truncate(crate::protocol::MAX_S2_ROWS);
     }
 
-    save_config(&state.config_path, &new_cfg)
+    let cfg_path = state.config_path.clone();
+    let cfg_to_save = new_cfg.clone();
+    tokio::task::spawn_blocking(move || save_config(&cfg_path, &cfg_to_save))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let fw_cfg = CfgSetMsg {
@@ -436,12 +450,15 @@ async fn put_layout(
     Json(layout): Json<Layout>,
 ) -> Result<Json<Layout>, (StatusCode, String)> {
     validate_layout(&layout).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    {
-        let mut cfg = state.config.write().await;
-        cfg.layout = layout.clone();
-        save_config(&state.config_path, &cfg)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    }
+    let _write_guard = state.config_write_lock.lock().await;
+    let mut cfg_to_save = state.config.read().await.clone();
+    cfg_to_save.layout = layout.clone();
+    let cfg_path = state.config_path.clone();
+    tokio::task::spawn_blocking(move || save_config(&cfg_path, &cfg_to_save))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state.config.write().await.layout = layout.clone();
     let _ = state
         .serial_tx
         .send(SerialCommand::PushLayout(layout.clone()))
@@ -453,12 +470,15 @@ async fn post_layout_reset(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Layout>, (StatusCode, String)> {
     let def = default_v1_layout();
-    {
-        let mut cfg = state.config.write().await;
-        cfg.layout = def.clone();
-        save_config(&state.config_path, &cfg)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    }
+    let _write_guard = state.config_write_lock.lock().await;
+    let mut cfg_to_save = state.config.read().await.clone();
+    cfg_to_save.layout = def.clone();
+    let cfg_path = state.config_path.clone();
+    tokio::task::spawn_blocking(move || save_config(&cfg_path, &cfg_to_save))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state.config.write().await.layout = def.clone();
     let _ = state.serial_tx.send(SerialCommand::ResetLayout).await;
     Ok(Json(def))
 }
@@ -476,7 +496,7 @@ async fn post_screen(
         return Err(StatusCode::BAD_REQUEST);
     }
     state.device_status.write().await.active_screen = req.id;
-    let _ = state.serial_tx.send(SerialCommand::SwitchScreen(req.id)).await;
+    let _ = state.serial_tx.try_send(SerialCommand::SwitchScreen(req.id));
     let _ = state.ws_tx.send(WsEvent::Screen { id: req.id });
     Ok(StatusCode::NO_CONTENT)
 }
@@ -504,6 +524,7 @@ async fn get_sd_logs(
 pub fn is_safe_sd_filename(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 40
+        && !name.starts_with('.')
         && !name.contains("..")
         && !name.contains('/')
         && !name.contains('\\')
@@ -584,6 +605,7 @@ async fn ws_handler(
 
 async fn handle_ws(mut socket: WebSocket, state: Arc<AppState>) {
     let mut rx = state.ws_tx.subscribe();
+    let mut sd_rx = state.shutdown_tx.subscribe();
     let mut sub_all = false;
 
     // Send initial status + telemetry snapshot immediately
@@ -593,7 +615,17 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<AppState>) {
     }
 
     loop {
+        if *sd_rx.borrow() {
+            let _ = socket.send(Message::Close(None)).await;
+            break;
+        }
         tokio::select! {
+            _ = sd_rx.changed() => {
+                if *sd_rx.borrow() {
+                    let _ = socket.send(Message::Close(None)).await;
+                    break;
+                }
+            }
             evt = rx.recv() => {
                 match evt {
                     Ok(ev) => {
@@ -623,13 +655,13 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<AppState>) {
                                 }
                                 WsInbound::Scr { id } if id < 3 => {
                                     state.device_status.write().await.active_screen = id;
-                                    let _ = state.serial_tx.send(SerialCommand::SwitchScreen(id)).await;
+                                    let _ = state.serial_tx.try_send(SerialCommand::SwitchScreen(id));
                                     let _ = state.ws_tx.send(WsEvent::Screen { id });
                                 }
                                 WsInbound::LayoutPreview { layout }
                                     if validate_layout(&layout).is_ok() =>
                                 {
-                                    let _ = state.serial_tx.send(SerialCommand::PreviewLayout(layout)).await;
+                                    let _ = state.serial_tx.try_send(SerialCommand::PreviewLayout(layout));
                                 }
                                 _ => {}
                             }
@@ -661,9 +693,11 @@ mod tests {
         };
         let (serial_tx, _) = mpsc::channel(8);
         let (ws_tx, _) = broadcast::channel(8);
+        let (shutdown_tx, _) = tokio::sync::watch::channel(false);
         Arc::new(AppState {
             config_path: std::env::temp_dir().join("esp32_hwm_test_cfg.json"),
             config: Arc::new(RwLock::new(cfg)),
+            config_write_lock: tokio::sync::Mutex::new(()),
             snapshot: RwLock::new(SensorSnapshot::default()),
             latest_s1: RwLock::new(HashMap::new()),
             latest_s2: RwLock::new(Vec::new()),
@@ -681,6 +715,7 @@ mod tests {
             ws_tx,
             all_sensors_subs: AtomicUsize::new(0),
             pin_failures: Mutex::new(HashMap::new()),
+            shutdown_tx,
         })
     }
 
@@ -691,6 +726,8 @@ mod tests {
         assert!(!is_safe_sd_filename("../config.json"));
         assert!(!is_safe_sd_filename("sub/file.csv"));
         assert!(!is_safe_sd_filename("sub\\file.csv"));
+        assert!(!is_safe_sd_filename("."));
+        assert!(!is_safe_sd_filename(".hidden"));
         assert!(!is_safe_sd_filename(""));
     }
 

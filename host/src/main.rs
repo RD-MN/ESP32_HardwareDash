@@ -115,10 +115,12 @@ fn main() {
     let (serial_tx, serial_rx) = mpsc::channel::<SerialCommand>(32);
     let (ws_tx, _) = broadcast::channel::<WsEvent>(64);
     let (scr_tx, mut scr_rx) = broadcast::channel::<u8>(16);
+    let (shutdown_tx, _) = tokio::sync::watch::channel(false);
 
     let state = Arc::new(AppState {
         config_path: cfg_path.clone(),
         config: shared_cfg.clone(),
+        config_write_lock: tokio::sync::Mutex::new(()),
         snapshot: RwLock::new(SensorSnapshot::default()),
         latest_s1: RwLock::new(HashMap::new()),
         latest_s2: RwLock::new(Vec::new()),
@@ -136,14 +138,16 @@ fn main() {
         ws_tx: ws_tx.clone(),
         all_sensors_subs: AtomicUsize::new(0),
         pin_failures: std::sync::Mutex::new(HashMap::new()),
+        shutdown_tx: shutdown_tx.clone(),
     });
 
-    let _serial_handle = spawn_serial_worker(
+    let serial_handle = spawn_serial_worker(
         shared_cfg.clone(),
         shared_status.clone(),
         serial_rx,
         scr_tx,
         ws_tx.clone(),
+        shutdown.clone(),
     );
 
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -266,6 +270,7 @@ fn main() {
                 }
             };
 
+            let shutdown_tx_rt = shutdown_tx.clone();
             let sd_flag = shutdown_rt.clone();
             if let Err(e) = axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
@@ -284,12 +289,14 @@ fn main() {
                             }
                         }
                     }
+                    let _ = shutdown_tx_rt.send(true);
                     info!("shutting down");
                 })
                 .await
             {
                 error!("axum serve error: {e}");
                 shutdown_rt.store(true, Ordering::Relaxed);
+                let _ = shutdown_tx.send(true);
             }
         });
     });
@@ -297,7 +304,9 @@ fn main() {
     if headless {
         let _ = server_handle.join();
     } else {
-        tray::run_tray_loop(cfg_path, shared_cfg, shared_status, shutdown);
+        tray::run_tray_loop(cfg_path, shared_cfg, shared_status, shutdown.clone());
         let _ = server_handle.join();
     }
+    shutdown.store(true, Ordering::Relaxed);
+    let _ = serial_handle.join();
 }
