@@ -56,6 +56,12 @@ uint16_t Xpt2046Touch::spi_transfer16(uint8_t cmd) {
     }
     digitalWrite(TOUCH_MOSI, LOW);
 
+    // Clock 1 BUSY/settling cycle (clock 9) before reading D11..D0 (clocks 10..21)
+    digitalWrite(TOUCH_CLK, HIGH);
+    delayMicroseconds(1);
+    digitalWrite(TOUCH_CLK, LOW);
+    delayMicroseconds(1);
+
     uint16_t val = 0;
     for (int8_t bit = 11; bit >= 0; --bit) {
         digitalWrite(TOUCH_CLK, HIGH);
@@ -66,8 +72,8 @@ uint16_t Xpt2046Touch::spi_transfer16(uint8_t cmd) {
         digitalWrite(TOUCH_CLK, LOW);
         delayMicroseconds(1);
     }
-    // Clock out trailing 4 dummy bits to complete 16-bit frame
-    for (uint8_t i = 0; i < 4; ++i) {
+    // Clock out trailing 3 dummy bits (clocks 22..24) to complete 24-clock XPT2046 frame
+    for (uint8_t i = 0; i < 3; ++i) {
         digitalWrite(TOUCH_CLK, HIGH);
         delayMicroseconds(1);
         digitalWrite(TOUCH_CLK, LOW);

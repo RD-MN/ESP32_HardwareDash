@@ -1,12 +1,13 @@
 #include "screen1_main.h"
+#include "screen1_format.h"
 #include "../assets/backgrounds.h"
+#include <cmath>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 uint32_t Screen1Main::parse_hex_color(const char* hex, uint32_t fallback) {
-    if (!hex || hex[0] != '#' || strlen(hex) < 7) return fallback;
-    return static_cast<uint32_t>(strtoul(hex + 1, nullptr, 16));
+    return parse_hex_color_strict(hex, fallback);
 }
 
 const lv_font_t* Screen1Main::select_font(int size) {
@@ -80,7 +81,7 @@ bool Screen1Main::apply_layout(JsonObjectConst layout_obj) {
         if (binding_count_ >= MAX_S1_WIDGETS) break;
 
         WidgetBinding& b = bindings_[binding_count_];
-        memset(&b, 0, sizeof(b));
+        b = WidgetBinding{};
 
         const char* type_str = w["type"] | "label";
         int32_t x = w["x"] | 0;
@@ -107,11 +108,15 @@ bool Screen1Main::apply_layout(JsonObjectConst layout_obj) {
         if (strcmp(type_str, "panel") == 0) {
             b.kind = WidgetKind::PANEL;
             b.obj = lv_obj_create(screen_);
+            if (!b.obj) break;
+            int32_t opa_raw = w["opa"] | 180;
+            if (opa_raw < 0) opa_raw = 0;
+            if (opa_raw > 255) opa_raw = 255;
             lv_obj_set_scrollable(b.obj, false);
             lv_obj_set_pos(b.obj, x, y);
             lv_obj_set_size(b.obj, width, height);
             lv_obj_set_style_bg_color(b.obj, lv_color_hex(b.base_color), 0);
-            lv_obj_set_style_bg_opa(b.obj, static_cast<lv_opa_t>(w["opa"] | 180), 0);
+            lv_obj_set_style_bg_opa(b.obj, static_cast<lv_opa_t>(opa_raw), 0);
             lv_obj_set_style_border_color(b.obj, lv_color_hex(track_col), 0);
             lv_obj_set_style_border_width(b.obj, w["border"] | 1, 0);
             lv_obj_set_style_radius(b.obj, w["radius"] | 8, 0);
@@ -119,13 +124,19 @@ bool Screen1Main::apply_layout(JsonObjectConst layout_obj) {
         } else if (strcmp(type_str, "arc") == 0) {
             b.kind = WidgetKind::ARC;
             b.obj = lv_arc_create(screen_);
+            if (!b.obj) break;
+            int32_t wmin = w["min"] | 0;
+            int32_t wmax = w["max"] | 100;
+            if (wmin >= wmax) wmax = wmin + 1;
             lv_obj_set_clickable(b.obj, false);
             lv_obj_set_pos(b.obj, x, y);
             lv_obj_set_size(b.obj, width, height);
-            lv_arc_set_range(b.obj, w["min"] | 0, w["max"] | 100);
-            lv_arc_set_value(b.obj, 0);
+            lv_arc_set_range(b.obj, wmin, wmax);
+            lv_arc_set_value(b.obj, wmin);
             lv_arc_set_bg_angles(b.obj, 135, 45);
             int32_t arc_w = w["width"] | 10;
+            if (arc_w < 1) arc_w = 1;
+            if (arc_w > 64) arc_w = 64;
             lv_obj_set_style_arc_width(b.obj, arc_w, LV_PART_MAIN);
             lv_obj_set_style_arc_color(b.obj, lv_color_hex(track_col), LV_PART_MAIN);
             lv_obj_set_style_arc_rounded(b.obj, true, LV_PART_MAIN);
@@ -136,11 +147,15 @@ bool Screen1Main::apply_layout(JsonObjectConst layout_obj) {
         } else if (strcmp(type_str, "bar") == 0) {
             b.kind = WidgetKind::BAR;
             b.obj = lv_bar_create(screen_);
+            if (!b.obj) break;
+            int32_t wmin = w["min"] | 0;
+            int32_t wmax = w["max"] | 100;
+            if (wmin >= wmax) wmax = wmin + 1;
             lv_obj_set_clickable(b.obj, false);
             lv_obj_set_pos(b.obj, x, y);
             lv_obj_set_size(b.obj, width, height);
-            lv_bar_set_range(b.obj, w["min"] | 0, w["max"] | 100);
-            lv_bar_set_value(b.obj, 0, LV_ANIM_OFF);
+            lv_bar_set_range(b.obj, wmin, wmax);
+            lv_bar_set_value(b.obj, wmin, LV_ANIM_OFF);
             lv_obj_set_style_bg_color(b.obj, lv_color_hex(track_col), LV_PART_MAIN);
             lv_obj_set_style_bg_opa(b.obj, LV_OPA_COVER, LV_PART_MAIN);
             lv_obj_set_style_bg_color(b.obj, lv_color_hex(b.base_color), LV_PART_INDICATOR);
@@ -149,12 +164,16 @@ bool Screen1Main::apply_layout(JsonObjectConst layout_obj) {
         } else if (strcmp(type_str, "sparkline") == 0) {
             b.kind = WidgetKind::SPARKLINE;
             b.obj = lv_chart_create(screen_);
+            if (!b.obj) break;
+            int32_t wmin = w["min"] | 0;
+            int32_t wmax = w["max"] | 100;
+            if (wmin >= wmax) wmax = wmin + 1;
             lv_obj_set_clickable(b.obj, false);
             lv_obj_set_pos(b.obj, x, y);
             lv_obj_set_size(b.obj, width, height);
             lv_chart_set_type(b.obj, LV_CHART_TYPE_LINE);
             lv_chart_set_point_count(b.obj, 30);
-            lv_chart_set_range(b.obj, LV_CHART_AXIS_PRIMARY_Y, w["min"] | 0, w["max"] | 100);
+            lv_chart_set_range(b.obj, LV_CHART_AXIS_PRIMARY_Y, wmin, wmax);
             lv_chart_set_update_mode(b.obj, LV_CHART_UPDATE_MODE_SHIFT);
             lv_chart_set_div_line_count(b.obj, 0, 0);
             lv_obj_set_style_bg_opa(b.obj, LV_OPA_TRANSP, LV_PART_MAIN);
@@ -163,9 +182,15 @@ bool Screen1Main::apply_layout(JsonObjectConst layout_obj) {
             lv_obj_set_style_size(b.obj, 0, 0, LV_PART_INDICATOR);
             lv_obj_set_style_line_width(b.obj, 2, LV_PART_ITEMS);
             b.series = lv_chart_add_series(b.obj, lv_color_hex(b.base_color), LV_CHART_AXIS_PRIMARY_Y);
+            if (!b.series) {
+                lv_obj_delete(b.obj);
+                b.obj = nullptr;
+                break;
+            }
         } else if (strcmp(type_str, "clock") == 0) {
             b.kind = WidgetKind::CLOCK;
             b.obj = lv_label_create(screen_);
+            if (!b.obj) break;
             lv_obj_set_pos(b.obj, x, y);
             lv_obj_set_size(b.obj, width, height);
             lv_label_set_text(b.obj, "--:--");
@@ -175,6 +200,7 @@ bool Screen1Main::apply_layout(JsonObjectConst layout_obj) {
         } else {
             b.kind = WidgetKind::LABEL;
             b.obj = lv_label_create(screen_);
+            if (!b.obj) break;
             lv_obj_set_pos(b.obj, x, y);
             lv_obj_set_size(b.obj, width, height);
             lv_label_set_long_mode(b.obj, LV_LABEL_LONG_CLIP);
@@ -193,6 +219,7 @@ bool Screen1Main::apply_layout(JsonObjectConst layout_obj) {
 }
 
 uint32_t Screen1Main::resolve_threshold_color(const WidgetBinding& b, float val) const {
+    if (!std::isfinite(val)) return b.base_color;
     uint32_t col = b.base_color;
     float best_gt = -1e9f;
     for (uint8_t i = 0; i < b.thresh_count; ++i) {
@@ -206,31 +233,10 @@ uint32_t Screen1Main::resolve_threshold_color(const WidgetBinding& b, float val)
 
 void Screen1Main::format_value(const char* fmt, JsonVariantConst val, char* out, size_t out_len) {
     if (val.is<const char*>()) {
-        const char* s = val.as<const char*>();
-        const char* ph = strstr(fmt, "{}");
-        if (ph) {
-            size_t prefix_len = static_cast<size_t>(ph - fmt);
-            snprintf(out, out_len, "%.*s%s%s", static_cast<int>(prefix_len), fmt, s, ph + 2);
-        } else {
-            strlcpy(out, s, out_len);
-        }
+        format_str_value(fmt, val.as<const char*>(), out, out_len);
         return;
     }
-
-    float f = val.as<float>();
-    const char* ph1 = strstr(fmt, "{:.1}");
-    if (ph1) {
-        size_t prefix_len = static_cast<size_t>(ph1 - fmt);
-        snprintf(out, out_len, "%.*s%.1f%s", static_cast<int>(prefix_len), fmt, f, ph1 + 5);
-        return;
-    }
-    const char* ph0 = strstr(fmt, "{}");
-    if (ph0) {
-        size_t prefix_len = static_cast<size_t>(ph0 - fmt);
-        snprintf(out, out_len, "%.*s%d%s", static_cast<int>(prefix_len), fmt, static_cast<int>(f + (f >= 0 ? 0.5f : -0.5f)), ph0 + 2);
-        return;
-    }
-    strlcpy(out, fmt, out_len);
+    format_float_value(fmt, val.as<float>(), out, out_len);
 }
 
 void Screen1Main::update_telemetry(JsonObjectConst s1_data) {
@@ -240,8 +246,9 @@ void Screen1Main::update_telemetry(JsonObjectConst s1_data) {
         JsonVariantConst val = s1_data[b.sensor];
         if (val.isNull()) continue;
 
-        float fval = val.is<const char*>() ? atof(val.as<const char*>()) : val.as<float>();
+        float fval = val.is<const char*>() ? strtof(val.as<const char*>(), nullptr) : val.as<float>();
         uint32_t col = resolve_threshold_color(b, fval);
+        int32_t ival = safe_float_to_i32(fval, false);
 
         switch (b.kind) {
             case WidgetKind::LABEL: {
@@ -252,16 +259,16 @@ void Screen1Main::update_telemetry(JsonObjectConst s1_data) {
                 break;
             }
             case WidgetKind::ARC:
-                lv_arc_set_value(b.obj, static_cast<int32_t>(fval));
+                lv_arc_set_value(b.obj, ival);
                 lv_obj_set_style_arc_color(b.obj, lv_color_hex(col), LV_PART_INDICATOR);
                 break;
             case WidgetKind::BAR:
-                lv_bar_set_value(b.obj, static_cast<int32_t>(fval), LV_ANIM_OFF);
+                lv_bar_set_value(b.obj, ival, LV_ANIM_OFF);
                 lv_obj_set_style_bg_color(b.obj, lv_color_hex(col), LV_PART_INDICATOR);
                 break;
             case WidgetKind::SPARKLINE:
                 if (b.series) {
-                    lv_chart_set_next_value(b.obj, b.series, static_cast<int32_t>(fval));
+                    lv_chart_set_next_value(b.obj, b.series, ival);
                 }
                 break;
             default:
