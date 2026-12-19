@@ -153,109 +153,119 @@ impl Drop for ComGuard {
     }
 }
 
-pub fn set_run_on_startup(enable: bool) -> Result<(), String> {
+/// Ensures every COM interface, VARIANT, BSTR, and Error inside `f` drops
+/// strictly BEFORE `ComGuard::drop` calls `CoUninitialize()`.
+fn with_com<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let _com = ComGuard::init()?;
-    let empty = VARIANT::default();
+    f()
+}
 
-    let service: ITaskService =
-        unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }
-            .map_err(|e| format!("TaskScheduler COM init failed: {e}"))?;
-    unsafe { service.Connect(&empty, &empty, &empty, &empty) }
-        .map_err(|e| format!("TaskScheduler connect failed: {e}"))?;
+pub fn set_run_on_startup(enable: bool) -> Result<(), String> {
+    with_com(|| {
+        let empty = VARIANT::default();
 
-    let root_path = BSTR::from("\\");
-    let folder: ITaskFolder =
-        unsafe { service.GetFolder(&root_path) }.map_err(|e| format!("GetFolder failed: {e}"))?;
-    let task_name = BSTR::from(TASK_NAME);
+        let service: ITaskService =
+            unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|e| format!("TaskScheduler COM init failed: {e}"))?;
+        unsafe { service.Connect(&empty, &empty, &empty, &empty) }
+            .map_err(|e| format!("TaskScheduler connect failed: {e}"))?;
 
-    if !enable {
-        if let Err(e) = unsafe { folder.DeleteTask(&task_name, 0) } {
-            let code = e.code().0 as u32;
-            // Ignore ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND when task does not exist
-            if code != 0x8007_0002 && code != 0x8007_0003 {
-                return Err(format!("DeleteTask failed: {e}"));
+        let root_path = BSTR::from("\\");
+        let folder: ITaskFolder =
+            unsafe { service.GetFolder(&root_path) }.map_err(|e| format!("GetFolder failed: {e}"))?;
+        let task_name = BSTR::from(TASK_NAME);
+
+        if !enable {
+            if let Err(e) = unsafe { folder.DeleteTask(&task_name, 0) } {
+                let code = e.code().0 as u32;
+                // Ignore ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND when task does not exist
+                if code != 0x8007_0002 && code != 0x8007_0003 {
+                    return Err(format!("DeleteTask failed: {e}"));
+                }
             }
+            return Ok(());
         }
-        return Ok(());
-    }
 
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let task: ITaskDefinition =
-        unsafe { service.NewTask(0) }.map_err(|e| format!("NewTask failed: {e}"))?;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let task: ITaskDefinition =
+            unsafe { service.NewTask(0) }.map_err(|e| format!("NewTask failed: {e}"))?;
 
-    let reg = unsafe { task.RegistrationInfo() }.map_err(|e| e.to_string())?;
-    unsafe { reg.SetAuthor(&BSTR::from("RD-MN")) }.map_err(|e| e.to_string())?;
-    unsafe { reg.SetDescription(&BSTR::from("Starts ESP32 Hardware Monitor host daemon at Windows logon")) }
-        .map_err(|e| e.to_string())?;
-
-    let principal = unsafe { task.Principal() }.map_err(|e| e.to_string())?;
-    unsafe { principal.SetLogonType(TASK_LOGON_INTERACTIVE_TOKEN) }.map_err(|e| e.to_string())?;
-    unsafe { principal.SetRunLevel(TASK_RUNLEVEL_HIGHEST) }.map_err(|e| e.to_string())?;
-
-    let settings = unsafe { task.Settings() }.map_err(|e| e.to_string())?;
-    unsafe { settings.SetStartWhenAvailable(VARIANT_TRUE) }.map_err(|e| e.to_string())?;
-    unsafe { settings.SetDisallowStartIfOnBatteries(VARIANT_FALSE) }.map_err(|e| e.to_string())?;
-    unsafe { settings.SetStopIfGoingOnBatteries(VARIANT_FALSE) }.map_err(|e| e.to_string())?;
-    unsafe { settings.SetExecutionTimeLimit(&BSTR::from("PT0S")) }.map_err(|e| e.to_string())?;
-
-    let triggers = unsafe { task.Triggers() }.map_err(|e| e.to_string())?;
-    let trigger = unsafe { triggers.Create(TASK_TRIGGER_LOGON) }.map_err(|e| e.to_string())?;
-    unsafe { trigger.SetEnabled(VARIANT_TRUE) }.map_err(|e| e.to_string())?;
-    let logon_trigger: ILogonTrigger = trigger.cast().map_err(|e| e.to_string())?;
-    unsafe { logon_trigger.SetDelay(&BSTR::from("PT5S")) }.map_err(|e| e.to_string())?;
-
-    let actions = unsafe { task.Actions() }.map_err(|e| e.to_string())?;
-    let raw_action = unsafe { actions.Create(TASK_ACTION_EXEC) }.map_err(|e| e.to_string())?;
-    let exec_action: IExecAction = raw_action.cast().map_err(|e| e.to_string())?;
-    unsafe { exec_action.SetPath(&BSTR::from(exe.to_string_lossy().as_ref())) }
-        .map_err(|e| e.to_string())?;
-    if let Some(dir) = exe.parent() {
-        unsafe { exec_action.SetWorkingDirectory(&BSTR::from(dir.to_string_lossy().as_ref())) }
+        let reg = unsafe { task.RegistrationInfo() }.map_err(|e| e.to_string())?;
+        unsafe { reg.SetAuthor(&BSTR::from("RD-MN")) }.map_err(|e| e.to_string())?;
+        unsafe { reg.SetDescription(&BSTR::from("Starts ESP32 Hardware Monitor host daemon at Windows logon")) }
             .map_err(|e| e.to_string())?;
-    }
 
-    unsafe {
-        folder.RegisterTaskDefinition(
-            &task_name,
-            &task,
-            TASK_CREATE_OR_UPDATE.0,
-            &empty,
-            &empty,
-            TASK_LOGON_INTERACTIVE_TOKEN,
-            &empty,
-        )
-    }
-    .map_err(|e| format!("RegisterTaskDefinition failed: {e}"))?;
+        let principal = unsafe { task.Principal() }.map_err(|e| e.to_string())?;
+        unsafe { principal.SetLogonType(TASK_LOGON_INTERACTIVE_TOKEN) }.map_err(|e| e.to_string())?;
+        unsafe { principal.SetRunLevel(TASK_RUNLEVEL_HIGHEST) }.map_err(|e| e.to_string())?;
 
-    Ok(())
+        let settings = unsafe { task.Settings() }.map_err(|e| e.to_string())?;
+        unsafe { settings.SetStartWhenAvailable(VARIANT_TRUE) }.map_err(|e| e.to_string())?;
+        unsafe { settings.SetDisallowStartIfOnBatteries(VARIANT_FALSE) }.map_err(|e| e.to_string())?;
+        unsafe { settings.SetStopIfGoingOnBatteries(VARIANT_FALSE) }.map_err(|e| e.to_string())?;
+        unsafe { settings.SetExecutionTimeLimit(&BSTR::from("PT0S")) }.map_err(|e| e.to_string())?;
+
+        let triggers = unsafe { task.Triggers() }.map_err(|e| e.to_string())?;
+        let trigger = unsafe { triggers.Create(TASK_TRIGGER_LOGON) }.map_err(|e| e.to_string())?;
+        unsafe { trigger.SetEnabled(VARIANT_TRUE) }.map_err(|e| e.to_string())?;
+        let logon_trigger: ILogonTrigger = trigger.cast().map_err(|e| e.to_string())?;
+        unsafe { logon_trigger.SetDelay(&BSTR::from("PT5S")) }.map_err(|e| e.to_string())?;
+
+        let actions = unsafe { task.Actions() }.map_err(|e| e.to_string())?;
+        let raw_action = unsafe { actions.Create(TASK_ACTION_EXEC) }.map_err(|e| e.to_string())?;
+        let exec_action: IExecAction = raw_action.cast().map_err(|e| e.to_string())?;
+        unsafe { exec_action.SetPath(&BSTR::from(exe.to_string_lossy().as_ref())) }
+            .map_err(|e| e.to_string())?;
+        if let Some(dir) = exe.parent() {
+            unsafe { exec_action.SetWorkingDirectory(&BSTR::from(dir.to_string_lossy().as_ref())) }
+                .map_err(|e| e.to_string())?;
+        }
+
+        unsafe {
+            folder.RegisterTaskDefinition(
+                &task_name,
+                &task,
+                TASK_CREATE_OR_UPDATE.0,
+                &empty,
+                &empty,
+                TASK_LOGON_INTERACTIVE_TOKEN,
+                &empty,
+            )
+        }
+        .map_err(|e| format!("RegisterTaskDefinition failed: {e}"))?;
+
+        Ok(())
+    })
 }
 
 pub fn task_exists() -> Result<bool, String> {
-    let _com = ComGuard::init()?;
-    let empty = VARIANT::default();
+    with_com(|| {
+        let empty = VARIANT::default();
 
-    let service: ITaskService =
-        unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }
-            .map_err(|e| format!("TaskScheduler COM init failed: {e}"))?;
-    unsafe { service.Connect(&empty, &empty, &empty, &empty) }
-        .map_err(|e| format!("TaskScheduler connect failed: {e}"))?;
+        let service: ITaskService =
+            unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|e| format!("TaskScheduler COM init failed: {e}"))?;
+        unsafe { service.Connect(&empty, &empty, &empty, &empty) }
+            .map_err(|e| format!("TaskScheduler connect failed: {e}"))?;
 
-    let root_path = BSTR::from("\\");
-    let folder: ITaskFolder =
-        unsafe { service.GetFolder(&root_path) }.map_err(|e| format!("GetFolder failed: {e}"))?;
-    let task_name = BSTR::from(TASK_NAME);
+        let root_path = BSTR::from("\\");
+        let folder: ITaskFolder =
+            unsafe { service.GetFolder(&root_path) }.map_err(|e| format!("GetFolder failed: {e}"))?;
+        let task_name = BSTR::from(TASK_NAME);
 
-    match unsafe { folder.GetTask(&task_name) } {
-        Ok(_) => Ok(true),
-        Err(e) => {
-            let code = e.code().0 as u32;
-            if code == 0x8007_0002 || code == 0x8007_0003 {
-                Ok(false)
-            } else {
-                Err(format!("GetTask failed: {e}"))
+        let res = unsafe { folder.GetTask(&task_name) };
+        match res {
+            Ok(_) => Ok(true),
+            Err(e) => {
+                let code = e.code().0 as u32;
+                if code == 0x8007_0002 || code == 0x8007_0003 {
+                    Ok(false)
+                } else {
+                    Err(format!("GetTask failed: {e}"))
+                }
             }
         }
-    }
+    })
 }
 
 /// Returns `true` if `cfg.run_on_startup` was changed and must be persisted.
@@ -631,5 +641,15 @@ mod tests {
             || panic!("should not register"),
         ));
         assert!(cfg.run_on_startup);
+    }
+
+    #[test]
+    fn task_exists_does_not_crash_on_fresh_com_thread() {
+        for _ in 0..2 {
+            let res = std::thread::spawn(task_exists)
+                .join()
+                .expect("COM thread must not crash during CoUninitialize");
+            assert!(res.is_ok(), "task_exists failed: {res:?}");
+        }
     }
 }
