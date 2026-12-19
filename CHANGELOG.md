@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.3] - 2026-12-19
+
+### Fixed
+- **Windows Logon Autostart Crash (`0xC0000005`):** Wrapped `set_run_on_startup()` and `task_exists()` in a `with_com()` scope helper in `host/src/tray/mod.rs` so COM interfaces (`ITaskService`, `ITaskFolder`, `IRegisteredTask`, `ITaskDefinition`, `VARIANT`, and `windows::core::Error`) drop strictly before `ComGuard::drop` calls `CoUninitialize()`, preventing an access violation at Windows logon when Task Scheduler launches `esp32-hwm-host.exe` cleanly on a fresh process.
+
+### Changed
+- **Dependency Alert Cleanup:** Removed unused `@preact/preset-vite` in `web/` (eliminating `css-what` `CVE-2026-141401` with Vite native Preact JSX compilation) and upgraded `tray-icon` to `0.28` with `default-features = false` in `host/Cargo.toml` (removing Linux-only `glib`/`gtk`/`libappindicator` from `Cargo.lock`).
+
 ## [2.0.2] - 2026-12-18
 
 ### Security
