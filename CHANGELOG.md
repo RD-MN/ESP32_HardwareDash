@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.4] - 2026-12-21
+
+### Fixed
+- **SMBus Memory Deadlock in `lhm-bridge`:** Disabled `IsMemoryEnabled` in `lhm-bridge/Program.cs` so `LibreHardwareMonitorLib` (`RAMSPDToolkit`) never blocks on the `Global\Access_SMBUS.HTP.Method` mutex when third-party RGB or fan-control services (`LightingService`, `FanControl`, motherboard utilities) hold SMBus access, which previously caused repeated 10-second bridge timeouts, empty sensor/NIC snapshots, and missing serial telemetry to the ESP32.
+- **Native Physical Memory Telemetry:** Added Win32 `GlobalMemoryStatusEx` reporting in `lhm-bridge/Program.cs` (`PopulateSystemMemory`) preserving `ram_used` (`Derived.RamUsed` in MB), `total_memory_memory_used` (GB), `total_memory_memory_available` (GB), `total_memory_memory` (%), and the `Total Memory` hardware tree node without touching SMBus.
+
 ## [2.0.3] - 2026-12-19
 
 ### Fixed

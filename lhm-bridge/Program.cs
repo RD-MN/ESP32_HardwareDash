@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using LibreHardwareMonitor.Hardware;
@@ -301,16 +302,14 @@ internal static class Program
                         resp.Derived.VramUsed = Math.Max(resp.Derived.VramUsed, vramMb);
                     }
                 }
-                else if (hwType == HardwareType.Memory && !hw.Name.Contains("virtual", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (s.SensorType == SensorType.Data && sl.Contains("memory used"))
-                        resp.Derived.RamUsed = (int)Math.Round(val * 1024.0);
-                }
+                // Physical RAM is read via Win32 GlobalMemoryStatusEx in PopulateSystemMemory
+                // to avoid LibreHardwareMonitorLib's RAMSPDToolkit hanging on Global\Access_SMBUS.HTP.Method.
             }
 
             if (node != null) resp.Tree!.Add(node);
         }
 
+        PopulateSystemMemory(resp, includeTree);
         resp.Derived.GpuPercent = (int)Math.Round(Math.Max(gpuLoadD3d, gpuLoadCore));
 
         // Populate backwards-compatible derived aliases in Values
@@ -331,13 +330,71 @@ internal static class Program
         return resp;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    private struct MEMORYSTATUSEX
+    {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys;
+        public ulong ullAvailPhys;
+        public ulong ullTotalPageFile;
+        public ulong ullAvailPageFile;
+        public ulong ullTotalVirtual;
+        public ulong ullAvailVirtual;
+        public ulong ullAvailExtendedVirtual;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+    /// <summary>
+    /// Reads system physical memory stats via Win32 GlobalMemoryStatusEx so LHM does not
+    /// touch SMBus SPD sensors guarded by Global\Access_SMBUS.HTP.Method.
+    /// </summary>
+    private static void PopulateSystemMemory(BridgeResponse resp, bool includeTree)
+    {
+        var mem = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
+        if (!GlobalMemoryStatusEx(ref mem) || mem.ullTotalPhys == 0)
+            return;
+
+        ulong usedBytes = mem.ullTotalPhys >= mem.ullAvailPhys ? mem.ullTotalPhys - mem.ullAvailPhys : 0;
+        const double bytesPerGb = 1024.0 * 1024.0 * 1024.0;
+        const double bytesPerMb = 1024.0 * 1024.0;
+
+        double usedGb = Math.Round(usedBytes / bytesPerGb, 2);
+        double availGb = Math.Round(mem.ullAvailPhys / bytesPerGb, 2);
+        double loadPct = Math.Round((double)usedBytes * 100.0 / mem.ullTotalPhys, 1);
+
+        resp.Derived.RamUsed = (int)Math.Round(usedBytes / bytesPerMb);
+        resp.Values["total_memory_memory_used"] = usedGb;
+        resp.Values["total_memory_memory_available"] = availGb;
+        resp.Values["total_memory_memory"] = loadPct;
+
+        if (includeTree && resp.Tree != null)
+        {
+            resp.Tree.Add(new HardwareNode
+            {
+                Hw = "Total Memory",
+                HwType = "Memory",
+                Sensors = new List<SensorEntry>
+                {
+                    new() { Key = "total_memory_memory_used", Name = "Memory Used", Type = "Data", Val = usedGb, Unit = "GB" },
+                    new() { Key = "total_memory_memory_available", Name = "Memory Available", Type = "Data", Val = availGb, Unit = "GB" },
+                    new() { Key = "total_memory_memory", Name = "Memory", Type = "Load", Val = loadPct, Unit = "%" }
+                }
+            });
+        }
+    }
+
     public static int Main()
     {
         var computer = new Computer
         {
             IsCpuEnabled = true,
             IsGpuEnabled = true,
-            IsMemoryEnabled = true,
+            // Disabled: LibreHardwareMonitorLib's RAMSPDToolkit probe can deadlock on Global\Access_SMBUS.HTP.Method.
+            IsMemoryEnabled = false,
             IsMotherboardEnabled = true,
             IsControllerEnabled = true,
             IsNetworkEnabled = true,
