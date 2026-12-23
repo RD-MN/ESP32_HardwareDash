@@ -37,6 +37,9 @@ private:
         char fmt[32]{};
         char static_text[32]{};
         uint32_t base_color = 0xFFFFFF;
+        uint32_t last_color = 0xFFFFFF;
+        int32_t last_ival = 0;
+        bool has_val = false;
         uint8_t thresh_count = 0;
         Threshold thresholds[3]{};
     };
