@@ -1048,7 +1048,7 @@ fn exec_sd_wipe(
             Err(e) => return Err(e.to_string()),
         }
     }
-    Err("sd_wipe timeout".into())
+    Ok(Err("sd_wipe timeout".into()))
 }
 
 const UPLOAD_CHUNK_BYTES: usize = 1024;

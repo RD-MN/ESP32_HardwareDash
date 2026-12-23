@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <SD.h>
 #include <SPI.h>
+#include <new>
 #include <stdio.h>
 #include <string.h>
 
@@ -42,6 +43,16 @@ bool parse_chunk_index(const char* name, uint32_t& idx_out) {
 }
 } // namespace
 
+void SdRingLogger::update_quota() {
+    uint64_t card_bytes = SD.totalBytes();
+    if (card_bytes > 0) {
+        uint64_t safe_cap = (card_bytes * 85ULL) / 100ULL;
+        quota_bytes_ = safe_cap < SD_QUOTA_BYTES ? safe_cap : SD_QUOTA_BYTES;
+    } else {
+        quota_bytes_ = SD_QUOTA_BYTES;
+    }
+}
+
 bool SdRingLogger::init() {
     g_sd_spi.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
     if (!SD.begin(SD_CS, g_sd_spi, SD_SPI_FREQ)) {
@@ -51,13 +62,7 @@ bool SdRingLogger::init() {
     sd_ok_ = true;
     flush_fail_count_ = 0;
 
-    uint64_t card_bytes = SD.totalBytes();
-    if (card_bytes > 0) {
-        uint64_t safe_cap = (card_bytes * 85ULL) / 100ULL;
-        quota_bytes_ = safe_cap < SD_QUOTA_BYTES ? safe_cap : SD_QUOTA_BYTES;
-    } else {
-        quota_bytes_ = SD_QUOTA_BYTES;
-    }
+    update_quota();
 
     if (!SD.exists(LOG_ROOT)) SD.mkdir(LOG_ROOT);
     if (!SD.exists(TELEM_DIR)) SD.mkdir(TELEM_DIR);
@@ -326,7 +331,16 @@ int SdRingLogger::read_chunk(const char* filename, uint32_t offset, uint8_t* out
 }
 
 namespace {
-bool wipe_dir_recursive(const char* dir_path, uint8_t depth) {
+constexpr size_t WIPE_BATCH_CAP = 16;
+
+bool format_child_path(const char* dir_path, const char* base, char* out, size_t out_len) {
+    int n = (strcmp(dir_path, "/") == 0)
+                ? snprintf(out, out_len, "/%s", base)
+                : snprintf(out, out_len, "%s/%s", dir_path, base);
+    return n > 0 && static_cast<size_t>(n) < out_len;
+}
+
+bool wipe_dir_recursive(const char* dir_path, uint8_t depth, char (*file_batch)[160], size_t batch_cap) {
     if (depth > 6) return false;
 
     for (uint16_t iter = 0; iter < 4096; ++iter) {
@@ -336,43 +350,72 @@ bool wipe_dir_recursive(const char* dir_path, uint8_t depth) {
             return false;
         }
 
-        char child[160]{};
-        bool found = false;
-        bool is_dir = false;
+        size_t batch_count = 0;
+        char single_file[160]{};
+        char subdir[160]{};
+        bool subdir_found = false;
+
         while (true) {
             File entry = dir.openNextFile();
             if (!entry) break;
             const char* raw_name = entry.name();
             const char* base = strrchr(raw_name, '/');
             base = base ? base + 1 : raw_name;
-            is_dir = entry.isDirectory();
-            if (base[0] && strcmp(base, ".") != 0 && strcmp(base, "..") != 0) {
-                int n = (strcmp(dir_path, "/") == 0)
-                            ? snprintf(child, sizeof(child), "/%s", base)
-                            : snprintf(child, sizeof(child), "%s/%s", dir_path, base);
-                if (n < 0 || static_cast<size_t>(n) >= sizeof(child)) {
-                    entry.close();
+            bool is_dir = entry.isDirectory();
+            entry.close();
+
+            if (!base[0] || strcmp(base, ".") == 0 || strcmp(base, "..") == 0) {
+                continue;
+            }
+            if (is_dir) {
+                if (!subdir_found && batch_count == 0) {
+                    if (!format_child_path(dir_path, base, subdir, sizeof(subdir))) {
+                        dir.close();
+                        return false;
+                    }
+                    subdir_found = true;
+                    break;
+                }
+            } else if (file_batch && batch_cap > 0) {
+                if (!format_child_path(dir_path, base, file_batch[batch_count], sizeof(file_batch[0]))) {
                     dir.close();
                     return false;
                 }
-                found = true;
-                entry.close();
+                batch_count++;
+                if (batch_count >= batch_cap) {
+                    break;
+                }
+            } else {
+                if (!format_child_path(dir_path, base, single_file, sizeof(single_file))) {
+                    dir.close();
+                    return false;
+                }
                 break;
             }
-            entry.close();
         }
         dir.close();
 
-        if (!found) {
-            return true;
+        if (batch_count > 0) {
+            for (size_t i = 0; i < batch_count; ++i) {
+                if (!SD.remove(file_batch[i])) {
+                    return false;
+                }
+            }
+            continue;
         }
-        if (is_dir) {
-            if (!wipe_dir_recursive(child, depth + 1) || !SD.rmdir(child)) {
+        if (single_file[0]) {
+            if (!SD.remove(single_file)) {
                 return false;
             }
-        } else if (!SD.remove(child)) {
-            return false;
+            continue;
         }
+        if (subdir_found) {
+            if (!wipe_dir_recursive(subdir, depth + 1, file_batch, batch_cap) || !SD.rmdir(subdir)) {
+                return false;
+            }
+            continue;
+        }
+        return true;
     }
     return false;
 }
@@ -386,10 +429,15 @@ bool SdRingLogger::wipe_card(uint32_t unix_ts, const char*& err_out) {
         }
         sd_ok_ = true;
     }
+    update_quota();
 
     ram_len_ = 0;
     abort_bg_write();
-    if (!wipe_dir_recursive("/", 0)) {
+    auto* file_batch = new (std::nothrow) char[WIPE_BATCH_CAP][160];
+    size_t batch_cap = file_batch ? WIPE_BATCH_CAP : 0;
+    bool wiped = wipe_dir_recursive("/", 0, file_batch, batch_cap);
+    delete[] file_batch;
+    if (!wiped) {
         err_out = "wipe_dir_failed";
         return false;
     }

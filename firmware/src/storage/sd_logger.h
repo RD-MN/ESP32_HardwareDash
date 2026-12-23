@@ -60,6 +60,7 @@ private:
     char ram_buf_[4096]{};
     size_t ram_len_ = 0;
 
+    void update_quota();
     void scan_existing();
     void ensure_active_chunk();
     void enforce_quota(uint32_t needed_bytes);
