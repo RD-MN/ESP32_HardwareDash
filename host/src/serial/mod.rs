@@ -418,6 +418,9 @@ pub fn spawn_serial_worker(
             .unwrap_or_default()
             .into_iter()
             .collect();
+            // Treat all currently stored fonts as potentially open by LVGL until a layout_ack confirms replacement.
+            let mut active_device_fonts: HashSet<String> = device_fonts.clone();
+            let mut broken = false;
 
             if layout.ver != ack.layout_ver
                 || layout.widgets.iter().any(|w| {
@@ -427,32 +430,59 @@ pub fn spawn_serial_worker(
                         || w.font.is_some_and(|sz| !matches!(sz, 12 | 14 | 16 | 18 | 20 | 22 | 28 | 36))
                 })
             {
-                if let Ok(resolved) = sync_fonts_for_layout(
+                let pushed = match sync_fonts_for_layout(
                     &mut port,
                     &mut reader,
                     &fonts,
                     &layout,
                     &mut device_fonts,
+                    &active_device_fonts,
                     &mut seq,
                     &status,
                     &on_screen_from_device,
                 ) {
-                    seq = seq.wrapping_add(1);
-                    if let Ok(line) = frame_with_crc(&LayoutSetMsg {
-                        t: "layout_set",
-                        seq,
-                        save: true,
-                        layout: &resolved,
-                    }) {
-                        let _ = writeln!(port, "{line}");
-                        let _ = port.flush();
+                    Ok(r) => r,
+                    Err(e) => {
+                        warn!("initial font sync error: {e}; pushing layout without custom font_bin");
+                        strip_layout_font_bins(&layout)
+                    }
+                };
+                seq = seq.wrapping_add(1);
+                if let Ok(line) = frame_with_crc(&LayoutSetMsg {
+                    t: "layout_set",
+                    seq,
+                    save: true,
+                    layout: &pushed,
+                }) {
+                    if writeln!(port, "{line}").is_err() || port.flush().is_err() {
+                        broken = true;
+                    } else {
+                        match await_ack(
+                            &mut reader,
+                            "layout_ack",
+                            seq,
+                            Duration::from_secs(3),
+                            &status,
+                            &on_screen_from_device,
+                        ) {
+                            Ok(Ok(())) => {
+                                active_device_fonts = layout_font_ids(&pushed);
+                                status.blocking_write().layout_ver = pushed.ver;
+                            }
+                            Ok(Err(e)) => {
+                                warn!("initial layout_set rejected: {e}");
+                            }
+                            Err(io_err) => {
+                                warn!("initial layout_set serial error: {io_err}");
+                                broken = true;
+                            }
+                        }
                     }
                 }
             }
             let mut last_rtc_sync = Instant::now();
             let mut last_tick_json: Option<String> = None;
             let mut line_buf = String::new();
-            let mut broken = false;
 
             while !broken && !shutdown.load(Ordering::Relaxed) {
                 // 1) Drain incoming lines from ESP32 (20ms read timeout acts as idle pace)
@@ -532,11 +562,15 @@ pub fn spawn_serial_worker(
                         &fonts,
                         &l,
                         &mut device_fonts,
+                        &active_device_fonts,
                         &mut seq,
                         &status,
                         &on_screen_from_device,
                     )
-                    .unwrap_or(l);
+                    .unwrap_or_else(|e| {
+                        warn!("font sync error before preview: {e}");
+                        strip_layout_font_bins(&l)
+                    });
                     seq = seq.wrapping_add(1);
                     if let Ok(line) = frame_with_crc(&LayoutSetMsg {
                         t: "layout_set",
@@ -550,7 +584,28 @@ pub fn spawn_serial_worker(
                         if let Some(ref tick) = last_tick_json {
                             let _ = writeln!(port, "{tick}");
                         }
-                        let _ = port.flush();
+                        if port.flush().is_err() {
+                            break;
+                        }
+                        match await_ack(
+                            &mut reader,
+                            "layout_ack",
+                            seq,
+                            Duration::from_secs(2),
+                            &status,
+                            &on_screen_from_device,
+                        ) {
+                            Ok(Ok(())) => {
+                                active_device_fonts = layout_font_ids(&resolved);
+                            }
+                            Ok(Err(e)) => {
+                                warn!("preview layout_set rejected: {e}");
+                            }
+                            Err(io_err) => {
+                                warn!("preview layout_set serial error: {io_err}");
+                                break;
+                            }
+                        }
                     }
                 }
 
@@ -575,21 +630,17 @@ pub fn spawn_serial_worker(
                                 &fonts,
                                 &l,
                                 &mut device_fonts,
+                                &active_device_fonts,
                                 &mut seq,
                                 &status,
                                 &on_screen_from_device,
                             )
                             .unwrap_or_else(|e| {
                                 warn!("font sync error before save: {e}");
-                                l.clone()
+                                strip_layout_font_bins(&l)
                             });
-                            let keep: Vec<String> = resolved
-                                .widgets
-                                .iter()
-                                .filter_map(|w| w.font_bin.clone())
-                                .collect::<HashSet<_>>()
-                                .into_iter()
-                                .collect();
+                            let keep_set = layout_font_ids(&resolved);
+                            let keep: Vec<String> = keep_set.iter().cloned().collect();
                             seq = seq.wrapping_add(1);
                             if let Ok(line) = frame_with_crc(&LayoutSetMsg {
                                 t: "layout_set",
@@ -604,25 +655,43 @@ pub fn spawn_serial_worker(
                                 if let Some(ref tick) = last_tick_json {
                                     let _ = writeln!(port, "{tick}");
                                 }
-                                let _ = port.flush();
-                                let _ = await_ack(
+                                if port.flush().is_err() {
+                                    broken = true;
+                                    break;
+                                }
+                                match await_ack(
                                     &mut reader,
                                     "layout_ack",
                                     seq,
                                     Duration::from_secs(3),
                                     &status,
                                     &on_screen_from_device,
-                                );
-                                let _ = exec_font_prune(
-                                    &mut port,
-                                    &mut reader,
-                                    &keep,
-                                    &mut seq,
-                                    &status,
-                                    &on_screen_from_device,
-                                );
-                                device_fonts = keep.into_iter().collect();
-                                status.blocking_write().layout_ver = resolved.ver;
+                                ) {
+                                    Ok(Ok(())) => {
+                                        active_device_fonts = keep_set.clone();
+                                        status.blocking_write().layout_ver = resolved.ver;
+                                        if exec_font_prune(
+                                            &mut port,
+                                            &mut reader,
+                                            &keep,
+                                            &mut seq,
+                                            &status,
+                                            &on_screen_from_device,
+                                        )
+                                        .is_ok()
+                                        {
+                                            device_fonts = keep_set;
+                                        }
+                                    }
+                                    Ok(Err(e)) => {
+                                        warn!("layout_set save rejected: {e}; skipping font prune");
+                                    }
+                                    Err(io_err) => {
+                                        warn!("layout_set save serial error: {io_err}");
+                                        broken = true;
+                                        break;
+                                    }
+                                }
                             }
                         }
                         SerialCommand::ResetLayout => {
@@ -638,7 +707,44 @@ pub fn spawn_serial_worker(
                                 if let Some(ref tick) = last_tick_json {
                                     let _ = writeln!(port, "{tick}");
                                 }
-                                let _ = port.flush();
+                                if port.flush().is_err() {
+                                    broken = true;
+                                    break;
+                                }
+                                match await_ack(
+                                    &mut reader,
+                                    "layout_ack",
+                                    seq,
+                                    Duration::from_secs(3),
+                                    &status,
+                                    &on_screen_from_device,
+                                ) {
+                                    Ok(Ok(())) => {
+                                        // Firmware has called clear_widgets() and closed open LittleFS font handles.
+                                        active_device_fonts.clear();
+                                        status.blocking_write().layout_ver = 3;
+                                        if exec_font_prune(
+                                            &mut port,
+                                            &mut reader,
+                                            &[],
+                                            &mut seq,
+                                            &status,
+                                            &on_screen_from_device,
+                                        )
+                                        .is_ok()
+                                        {
+                                            device_fonts.clear();
+                                        }
+                                    }
+                                    Ok(Err(e)) => {
+                                        warn!("layout_reset rejected: {e}; skipping font prune");
+                                    }
+                                    Err(io_err) => {
+                                        warn!("layout_reset serial error: {io_err}");
+                                        broken = true;
+                                        break;
+                                    }
+                                }
                             }
                         }
                         SerialCommand::PushConfig(mut c) => {
@@ -1198,6 +1304,28 @@ fn exec_font_prune(
     Ok(())
 }
 
+fn layout_font_ids(layout: &Layout) -> HashSet<String> {
+    layout
+        .widgets
+        .iter()
+        .filter_map(|w| w.font_bin.clone())
+        .collect()
+}
+
+fn compute_flash_full_keep_list(active: &HashSet<String>, target: &Layout) -> Vec<String> {
+    let mut keep = active.clone();
+    keep.extend(layout_font_ids(target));
+    keep.into_iter().collect()
+}
+
+fn strip_layout_font_bins(layout: &Layout) -> Layout {
+    let mut out = layout.clone();
+    for w in &mut out.widgets {
+        w.font_bin = None;
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sync_fonts_for_layout(
     port: &mut Box<dyn SerialPort>,
@@ -1205,6 +1333,7 @@ fn sync_fonts_for_layout(
     fonts: &FontCatalog,
     layout: &Layout,
     device_fonts: &mut HashSet<String>,
+    active_device_fonts: &HashSet<String>,
     seq: &mut u16,
     status: &Arc<RwLock<DeviceStatus>>,
     on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
@@ -1217,13 +1346,10 @@ fn sync_fonts_for_layout(
         if let Err(e) = exec_font_upload(port, reader, &id, &bin, seq, status, on_screen_from_device) {
             warn!("font upload failed for {id}: {e}");
             if e == "flash_full" {
-                let keep: Vec<String> = resolved
-                    .widgets
-                    .iter()
-                    .filter_map(|w| w.font_bin.clone())
-                    .collect();
-                let _ = exec_font_prune(port, reader, &keep, seq, status, on_screen_from_device);
-                device_fonts.retain(|x| keep.contains(x));
+                let keep = compute_flash_full_keep_list(active_device_fonts, &resolved);
+                if exec_font_prune(port, reader, &keep, seq, status, on_screen_from_device).is_ok() {
+                    device_fonts.retain(|x| keep.contains(x));
+                }
                 exec_font_upload(port, reader, &id, &bin, seq, status, on_screen_from_device)?;
             } else {
                 return Err(e);
@@ -1238,6 +1364,25 @@ fn sync_fonts_for_layout(
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn flash_full_keep_list_preserves_active_and_target_fonts_and_strip_clears() {
+        let mut target = crate::protocol::default_v1_layout();
+        target.widgets[0].font_bin = Some("f_new_1".into());
+        target.widgets[1].font_bin = Some("f_shared".into());
+
+        let active: HashSet<String> = ["f_open_old".into(), "f_shared".into()].into_iter().collect();
+        let keep: HashSet<String> = compute_flash_full_keep_list(&active, &target)
+            .into_iter()
+            .collect();
+        assert_eq!(keep.len(), 3);
+        assert!(keep.contains("f_open_old"));
+        assert!(keep.contains("f_shared"));
+        assert!(keep.contains("f_new_1"));
+
+        let stripped = strip_layout_font_bins(&target);
+        assert!(stripped.widgets.iter().all(|w| w.font_bin.is_none()));
+    }
 
     #[test]
     fn read_line_bounded_enforces_cap() {
