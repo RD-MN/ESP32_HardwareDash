@@ -1,6 +1,7 @@
 # ESP32_HardwareDash
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/RD-MN/ESP32_HardwareDash/actions/workflows/ci.yml/badge.svg)](https://github.com/RD-MN/ESP32_HardwareDash/actions/workflows/ci.yml)
 [![Rust Host](https://img.shields.io/badge/Host-Rust_2021-orange.svg)](host/Cargo.toml)
 [![PlatformIO](https://img.shields.io/badge/Firmware-PlatformIO-f5822a.svg)](firmware/platformio.ini)
 [![LVGL](https://img.shields.io/badge/LVGL-v9.6%2B-green.svg)](firmware/platformio.ini)
@@ -48,7 +49,7 @@
 ## Key Features & Architecture
 
 - **3 Touch-Navigable ESP32 Screens:** Editable dashboard (`Screen 1`), pinned sensor list (`Screen 2`, up to 24 rows), and Task Manager-style download/upload network graph (`Screen 3`).
-- **Frameless NDJSON + CRC-8/MAXIM Serial Protocol:** Runs at `460800` baud by default (`115200` supported) with automatic CH340/CP210x/FTDI detection, `hello`/`hello_ack` board verification, and ACK-gated asset transfers.
+- **Frameless NDJSON + CRC-8/MAXIM Serial Protocol:** Runs at `460800` baud by default (`115200` is selectable, currently a known issue; see [Known Issues & Verification Gaps](#known-issues--verification-gaps)) with automatic CH340/CP210x/FTDI detection, `hello`/`hello_ack` board verification, and ACK-gated asset transfers.
 - **Live Screen 1 Visual Editor:** Drag, resize, grid-snap, bind sensors with an intuitive **Display Format** builder (Prefix, Decimals, Suffix + quick unit chips + live preview), pick custom font sizes (`8–64 px`), **Bold** / *Italic* styles, and installed Windows fonts (rasterized to LVGL `.bin` fonts in LittleFS `/fonts/`), configure color thresholds, and apply baked flash (`Slate`, `Obsidian Gold`), solid hex, or up to `10` uploaded SD-card backgrounds (`/bg/*.bin`) up to 24 widgets, persisted to LittleFS (`/layout.json`).
 - **2 GB microSD Circular ("Bucle") Logging & Streaming Viewer:** Writes 4 MB CSV telemetry chunks capped at `1800 MB` and rotating `1 MB` event logs, deleting oldest chunks automatically without blocking if no card is inserted. `Log Viewer` loads the latest `64 KB` tail cleanly while live ESP32 serial updates continue uninterrupted.
 - **Strict Serial-Driven Backlight & Sleep:** Dims LEDC PWM and puts the ILI9341 panel to sleep (`DISPOFF`/`SLPIN`) after serial silence so a dark display acts as a visual warning that host telemetry stopped.
@@ -137,7 +138,7 @@ Web UI tabs:
 2. **All Sensors:** Live hardware tree from LibreHardwareMonitor ordered with **CPU** and **GPU** first, search filter, `Copy Key` for Screen 1 bindings, and `Pin S2` to manage Screen 2 rows.
 3. **Screen 1 Editor:** Visual canvas with grid snap (`1/4/8 px`), widget palette (`label`, `arc`, `bar`, `sparkline`, `clock`, `panel`, max 24 widgets), intuitive **Display Format** builder (Prefix, Decimals, Suffix, unit chips, live preview, collapsible raw template), custom font sizes (`8–64 px`), Windows font catalog + **B** / *I* styles synced to LittleFS (`/fonts/`, up to `160 KB` per font), live preview over serial (`150 ms` debounce), baked flash backgrounds (`Slate` or `Obsidian Gold`), hex color fill, up to `10` custom uploaded SD-card backgrounds (`Cover` / `Contain`), `Reset Default`, and `Save to ESP32`.
 4. **Log Viewer:** Switch between `Telemetry` (`log_*.csv`) and `Events` (`events.log` / `events.prev.log`), loads the latest `64 KB` tail cleanly (with an on-demand **Load Full File** button when truncated), parses timestamps/metrics into formatted tables, and refreshes incremental `5 s` deltas automatically while live ESP32 serial updates keep running.
-5. **Settings & SD Logs:** Configure COM port (preserving disconnected pinned ports as `(offline)`), baud rate (`460800` / `115200`), poll interval, Screen 3 network adapter/unit, backlight dim/off timeouts and brightness, SD log interval, `Allow LAN` (`0.0.0.0:8787`, restart required; requires a 4–8 digit `LAN PIN` with 5-attempt lockout), `Run on Startup` (Task Scheduler COM with `5s` logon delay & path reconciliation), full CSV/log download, and `Wipe SD Card`.
+5. **Settings & SD Logs:** Configure COM port (preserving disconnected pinned ports as `(offline)`), baud rate (`460800` default; `115200` is currently a known issue), poll interval, Screen 3 network adapter/unit, backlight dim/off timeouts and brightness, SD log interval, `Allow LAN` (`0.0.0.0:8787`, restart required; requires a 4–8 digit `LAN PIN` with 5-attempt lockout), `Run on Startup` (Task Scheduler COM with `5s` logon delay & path reconciliation), full CSV/log download, and `Wipe SD Card`.
 
 ### SD Card Circular Logging
 
@@ -159,6 +160,58 @@ Web UI tabs:
 | **Backlight dims or turns off while PC is running** | Host daemon closed, USB cable disconnected, or serial stall | Expected warning behavior; check tray icon connection status and USB cable. |
 | **Phone/tablet cannot reach Web UI on LAN** | `Allow LAN` disabled, server not restarted, or Windows Firewall blocking TCP `8787` | Enable `Allow LAN`, restart the host app, and allow TCP port `8787` in Windows Defender Firewall. |
 | **SD card shows `Not Mounted` (`sd_ok: false`)** | Card formatted as `exFAT` / `NTFS`, missing, or loose contact | Format the microSD card as `FAT32` (32 KB allocation unit) and reseat it. |
+
+---
+
+## AI-Assisted Development & Verification
+
+### Development & Code Reviews
+
+I co-developed this project with **Google Antigravity** for agentic AI-assisted coding. Neither the full codebase nor the design came purely from AI or purely by hand.
+
+I also ran two rounds of independent AI-assisted code reviews using separate AI systems and applied the fixes I chose to take. Those passes were AI-assisted code reviews, not formal security audits, penetration tests, or correctness guarantees.
+
+### Automated CI Checks
+
+The GitHub Actions workflow in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on pushes and pull requests to `main`:
+
+- **Web UI (`ubuntu-latest`):** `npm --prefix web ci`, `npm --prefix web run typecheck`, `npm --prefix web run build`
+- **Rust host (`windows-latest`):** `cargo test --manifest-path host/Cargo.toml`, `cargo clippy --manifest-path host/Cargo.toml --all-targets -- -D warnings`
+- **.NET bridge (`windows-latest`):** `dotnet build lhm-bridge/LhmBridge.csproj -c Release`
+- **Firmware & schemas (`ubuntu-latest`):** `python tools/test_assets_and_schemas.py`, `pio test -d firmware -e native`, `pio run -d firmware -e esp32_2432s028r`
+
+CI does not run end-to-end browser tests, live `lhm-bridge` sensor polling, Windows installer execution, or tests on physical ESP32 hardware.
+
+### Manual Testing (`v2.0.6`)
+
+**Test setup:** `v2.0.6` on `Windows 11 Pro` (build `26300`), single USB-C `ESP32-2432S028R` (resistive touch), `2 GB` FAT32 microSD card, `460800` baud.
+
+On that setup, I tested and passed:
+
+- Flashed firmware to the ESP32 and verified display output.
+- Tested all three ESP32 screens, resistive touchscreen navigation, and serial-driven screen sleep/wake behavior.
+- Tested all Web UI pages (Display Mirror, All Sensors, Screen 1 Editor, Log Viewer, Settings & SD Logs).
+- Used Screen 1 Editor to move items, edit labels, and change fonts and backgrounds.
+- Verified layouts, fonts, backgrounds, and settings persist after restarting the host and power-cycling the ESP32.
+- Verified live sensor readings (the ESP32 displays an FPS readout, though RTSS-specific source attribution was not isolated separately) and recovery after USB disconnect/reconnect, host restart, and ESP32 restart.
+- Tested SD logging, log viewing, missing/unreadable SD card handling, and `Wipe SD Card`.
+- Tested LAN access, PIN protection, and local-only access when `Allow LAN` is disabled.
+- Tested `Run at Startup`.
+- Tested the Windows installer, in-place updates preserving settings, and uninstall; also ran the unpacked portable release binaries directly.
+
+### Known Issues & Verification Gaps
+
+**Known issues (work in progress, observed during `v2.0.6` manual testing):**
+
+- Switching the baud rate to `115200` in Settings leaves the ESP32 on a black screen (`460800` baud works).
+- Screen 1 Editor widget sensor binding and/or min/max settings do not work as expected.
+
+**Not tested in this pass:**
+
+- Full `1800 MB` SD circular ring wraparound and long-duration soak / `49.7`-day `millis()` rollover.
+- Extracting and running directly from `ESP32_Hardware_Monitor_v2_Portable_win-x64.zip` (manual testing used the unpacked release binaries).
+- Confirming that the displayed FPS value originates specifically from RTSS shared memory.
+- Other Windows versions (such as Windows 10) or other `ESP32-2432S028R` board revisions and ESP32 variants.
 
 ---
 

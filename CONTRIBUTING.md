@@ -34,16 +34,18 @@ Before opening a pull request, run the checks matching your changes:
    npm --prefix web run typecheck
    npm --prefix web run build
    ```
-2. **Rust host unit tests:**
+2. **Rust host unit tests & clippy:**
    ```powershell
    cargo test --manifest-path host\Cargo.toml
+   cargo clippy --manifest-path host\Cargo.toml --all-targets -- -D warnings
    ```
-3. **.NET bridge build:**
+3. **.NET bridge build** (pass `-r win-x64` locally so NuGet does not strip `win-x64` entries from `lhm-bridge/packages.lock.json`):
    ```powershell
-   dotnet build lhm-bridge\LhmBridge.csproj -c Release
+   dotnet build lhm-bridge\LhmBridge.csproj -c Release -r win-x64 --no-restore
    ```
-4. **ESP32 firmware compile** (and optional upload to `COM9`):
+4. **ESP32 firmware native tests & compile** (and optional upload to `COM9`):
    ```powershell
+   pio test -d firmware -e native
    pio run -d firmware -e esp32_2432s028r
    ```
 5. **Asset & protocol schema checks:**
@@ -54,6 +56,13 @@ Before opening a pull request, run the checks matching your changes:
    ```powershell
    .\tools\build_release.ps1
    ```
+
+The GitHub Actions workflow in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs checks 1–5 on pushes and pull requests to `main` (without `-r win-x64 --no-restore` on the `windows-latest` .NET build). Automated CI does not cover:
+
+- End-to-end Web UI / browser behavior
+- Live `lhm-bridge` sensor polling or RTSS readings
+- Windows installer, updater, and uninstall flows
+- Physical `ESP32-2432S028R` display, touch, SD card, and serial hardware behavior
 
 ## Pull Request Guidelines
 
