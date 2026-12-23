@@ -12,10 +12,11 @@ void UiManager::dot_click_cb(lv_event_t* e) {
     }
 }
 
-void UiManager::init(const JsonDocument& layout_doc, ScreenChangeCallback on_local_change) {
+void UiManager::init(const JsonDocument& layout_doc, ScreenChangeCallback on_local_change, SdRingLogger* sd, StorageManager* storage) {
     g_ui_mgr = this;
     on_local_change_ = on_local_change;
 
+    s1_.set_storage(sd, storage);
     screens_[0] = s1_.init();
     screens_[1] = s2_.init();
     screens_[2] = s3_.init();
@@ -89,6 +90,10 @@ void UiManager::step_screen(int8_t delta) {
 
 bool UiManager::apply_screen1_layout(JsonObjectConst layout_obj) {
     return s1_.apply_layout(layout_obj);
+}
+
+void UiManager::invalidate_sd_bg(const char* name_or_null) {
+    s1_.invalidate_sd_bg(name_or_null);
 }
 
 void UiManager::update_tick(JsonObjectConst tick_doc) {

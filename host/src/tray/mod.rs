@@ -16,9 +16,9 @@ use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::TaskScheduler::{
-    IExecAction, ILogonTrigger, ITaskDefinition, ITaskFolder, ITaskService, TaskScheduler,
-    TASK_ACTION_EXEC, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_HIGHEST,
-    TASK_TRIGGER_LOGON,
+    IActionCollection, IExecAction, ILogonTrigger, ITaskDefinition, ITaskFolder, ITaskService,
+    TaskScheduler, TASK_ACTION_EXEC, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN,
+    TASK_RUNLEVEL_HIGHEST, TASK_TRIGGER_LOGON,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
@@ -238,7 +238,15 @@ pub fn set_run_on_startup(enable: bool) -> Result<(), String> {
     })
 }
 
-pub fn task_exists() -> Result<bool, String> {
+fn normalize_windows_path(raw: &str) -> String {
+    let s = raw.trim().trim_matches('"').trim();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(s);
+    s.replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+pub fn task_registered_exe() -> Result<Option<String>, String> {
     with_com(|| {
         let empty = VARIANT::default();
 
@@ -253,35 +261,74 @@ pub fn task_exists() -> Result<bool, String> {
             unsafe { service.GetFolder(&root_path) }.map_err(|e| format!("GetFolder failed: {e}"))?;
         let task_name = BSTR::from(TASK_NAME);
 
-        let res = unsafe { folder.GetTask(&task_name) };
-        match res {
-            Ok(_) => Ok(true),
+        let task = match unsafe { folder.GetTask(&task_name) } {
+            Ok(t) => t,
             Err(e) => {
                 let code = e.code().0 as u32;
                 if code == 0x8007_0002 || code == 0x8007_0003 {
-                    Ok(false)
-                } else {
-                    Err(format!("GetTask failed: {e}"))
+                    return Ok(None);
                 }
+                return Err(format!("GetTask failed: {e}"));
+            }
+        };
+
+        let def: ITaskDefinition =
+            unsafe { task.Definition() }.map_err(|e| format!("Definition failed: {e}"))?;
+        let actions: IActionCollection =
+            unsafe { def.Actions() }.map_err(|e| format!("Actions failed: {e}"))?;
+        let mut count: i32 = 0;
+        unsafe { actions.Count(&mut count) }.map_err(|e| format!("Actions::Count failed: {e}"))?;
+        for idx in 1..=count {
+            let action = unsafe { actions.get_Item(idx) }
+                .map_err(|e| format!("Actions::get_Item failed: {e}"))?;
+            if let Ok(exec) = action.cast::<IExecAction>() {
+                let mut path = BSTR::new();
+                unsafe { exec.Path(&mut path) }
+                    .map_err(|e| format!("IExecAction::Path failed: {e}"))?;
+                return Ok(Some(path.to_string()));
             }
         }
+        Ok(Some(String::new()))
     })
 }
 
 /// Returns `true` if `cfg.run_on_startup` was changed and must be persisted.
-fn reconcile_startup_task_with<F, R>(cfg: &mut AppConfig, check_exists: F, register: R) -> bool
+fn reconcile_startup_task_with<F, R>(
+    cfg: &mut AppConfig,
+    current_exe: &str,
+    check_registered_exe: F,
+    register: R,
+) -> bool
 where
-    F: FnOnce() -> Result<bool, String>,
+    F: FnOnce() -> Result<Option<String>, String>,
     R: FnOnce() -> Result<(), String>,
 {
     if !cfg.run_on_startup {
         return false;
     }
-    match check_exists() {
-        Ok(true) => false,
-        Ok(false) => {
+    match check_registered_exe() {
+        Ok(Some(ref reg))
+            if !reg.is_empty()
+                && normalize_windows_path(reg) == normalize_windows_path(current_exe) =>
+        {
+            false
+        }
+        Ok(None) => {
             tracing::warn!(
                 "scheduled task {TASK_NAME} missing while run_on_startup=true; re-registering"
+            );
+            if let Err(e) = register() {
+                tracing::warn!(
+                    "failed to re-register {TASK_NAME}: {e}; setting run_on_startup=false"
+                );
+                cfg.run_on_startup = false;
+                return true;
+            }
+            false
+        }
+        Ok(Some(ref reg)) => {
+            tracing::warn!(
+                "scheduled task {TASK_NAME} points to stale path '{reg}' instead of '{current_exe}'; re-registering"
             );
             if let Err(e) = register() {
                 tracing::warn!(
@@ -300,7 +347,12 @@ where
 }
 
 pub fn reconcile_startup_task(config_path: &std::path::Path, cfg: &mut AppConfig) {
-    if reconcile_startup_task_with(cfg, task_exists, || set_run_on_startup(true)) {
+    let current_exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if reconcile_startup_task_with(cfg, &current_exe, task_registered_exe, || {
+        set_run_on_startup(true)
+    }) {
         if let Err(e) = save_config(config_path, cfg) {
             tracing::warn!("failed to save reconciled run_on_startup config: {e}");
         }
@@ -605,38 +657,72 @@ mod tests {
 
     #[test]
     fn reconcile_startup_task_handles_all_states() {
-        // Disabled in config: no check, no save
-        let mut cfg = AppConfig { run_on_startup: false, ..AppConfig::default() };
-        assert!(!reconcile_startup_task_with(&mut cfg, || panic!("should not check"), || Ok(())));
+        let exe = r"D:\ESP32 Hardware Monitor V2\esp32-hwm-host.exe";
 
-        // Enabled and task exists: no save
+        // 1. Disabled in config: no check, no save
+        let mut cfg = AppConfig { run_on_startup: false, ..AppConfig::default() };
+        assert!(!reconcile_startup_task_with(
+            &mut cfg,
+            exe,
+            || panic!("should not check"),
+            || Ok(()),
+        ));
+
+        // 2. Enabled and registered path matches (case/quote/slash/verbatim normalized): no re-register, no save
         let mut cfg = AppConfig { run_on_startup: true, ..AppConfig::default() };
-        assert!(!reconcile_startup_task_with(&mut cfg, || Ok(true), || panic!("should not register")));
+        assert!(!reconcile_startup_task_with(
+            &mut cfg,
+            exe,
+            || Ok(Some(r#""\\?\d:/esp32 hardware monitor v2/esp32-hwm-host.exe""#.into())),
+            || panic!("should not register"),
+        ));
         assert!(cfg.run_on_startup);
 
-        // Enabled, task missing, re-register succeeds: stays true, no save
+        // 3. Enabled, stale/different path: re-registers, stays true, no save
         let mut cfg = AppConfig { run_on_startup: true, ..AppConfig::default() };
         let mut registered = false;
-        assert!(!reconcile_startup_task_with(&mut cfg, || Ok(false), || {
-            registered = true;
-            Ok(())
-        }));
+        assert!(!reconcile_startup_task_with(
+            &mut cfg,
+            exe,
+            || Ok(Some(r"C:\Old Portable\esp32-hwm-host.exe".into())),
+            || {
+                registered = true;
+                Ok(())
+            },
+        ));
         assert!(registered);
         assert!(cfg.run_on_startup);
 
-        // Enabled, task missing, re-register fails: flips false and requests save
+        // 4. Enabled, task missing, re-register succeeds: stays true, no save
+        let mut cfg = AppConfig { run_on_startup: true, ..AppConfig::default() };
+        let mut registered = false;
+        assert!(!reconcile_startup_task_with(
+            &mut cfg,
+            exe,
+            || Ok(None),
+            || {
+                registered = true;
+                Ok(())
+            },
+        ));
+        assert!(registered);
+        assert!(cfg.run_on_startup);
+
+        // 5. Enabled, task missing, re-register fails: flips false and requests save
         let mut cfg = AppConfig { run_on_startup: true, ..AppConfig::default() };
         assert!(reconcile_startup_task_with(
             &mut cfg,
-            || Ok(false),
+            exe,
+            || Ok(None),
             || Err("access denied".into()),
         ));
         assert!(!cfg.run_on_startup);
 
-        // Transient check error: keeps run_on_startup=true and does not overwrite config
+        // 6. Transient check error: keeps run_on_startup=true and does not overwrite config
         let mut cfg = AppConfig { run_on_startup: true, ..AppConfig::default() };
         assert!(!reconcile_startup_task_with(
             &mut cfg,
+            exe,
             || Err("COM error".into()),
             || panic!("should not register"),
         ));
@@ -644,12 +730,12 @@ mod tests {
     }
 
     #[test]
-    fn task_exists_does_not_crash_on_fresh_com_thread() {
+    fn task_registered_exe_does_not_crash_on_fresh_com_thread() {
         for _ in 0..2 {
-            let res = std::thread::spawn(task_exists)
+            let res = std::thread::spawn(task_registered_exe)
                 .join()
                 .expect("COM thread must not crash during CoUninitialize");
-            assert!(res.is_ok(), "task_exists failed: {res:?}");
+            assert!(res.is_ok(), "task_registered_exe failed: {res:?}");
         }
     }
 }

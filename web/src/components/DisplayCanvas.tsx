@@ -1,4 +1,5 @@
 import type { JSX } from 'preact';
+import { customFontCssName } from '../api';
 import type { Layout, Screen3Data, Widget } from '../types';
 
 interface Props {
@@ -11,6 +12,7 @@ interface Props {
   downHistory: number[];
   upHistory: number[];
   sparkHistories: Record<string, number[]>;
+  customBgUrl?: string | null;
   onSwitchScreen?: (id: number) => void;
   // Editor hooks (only active on Screen 1 when passed)
   selectedId?: string | null;
@@ -194,14 +196,17 @@ function renderWidget(
         ? formatWidgetText(w.fmt ?? '{}', raw)
         : (w.text ?? '--');
 
+  const hasCustomFamily = Boolean(w.font_family && w.font_family !== 'montserrat');
   return (
     <div
       style={{
         width: '100%',
         height: '100%',
         color: w.type === 'clock' ? (w.color ?? '#FFFFFF') : col,
+        fontFamily: hasCustomFamily ? `"${customFontCssName(w.font_family!)}", sans-serif` : undefined,
         fontSize: `${w.font ?? (w.type === 'clock' ? 36 : 14)}px`,
-        fontWeight: 500,
+        fontWeight: w.bold ? 700 : hasCustomFamily ? 400 : 500,
+        fontStyle: w.italic ? 'italic' : 'normal',
         lineHeight: 1.15,
         textAlign: w.align ?? (w.type === 'clock' ? 'right' : 'left'),
         whiteSpace: 'nowrap',
@@ -346,6 +351,7 @@ export function DisplayCanvas({
   downHistory,
   upHistory,
   sparkHistories,
+  customBgUrl,
   onSwitchScreen,
   selectedId,
   gridSnap,
@@ -356,7 +362,9 @@ export function DisplayCanvas({
       ? '/backgrounds/slate.jpg'
       : layout.bg === 'obsidian_gold'
         ? '/backgrounds/obsidian_gold.jpg'
-        : null;
+        : layout.bg.startsWith('sd:')
+          ? (customBgUrl ?? null)
+          : null;
 
   return (
     <div style={{ width: `${320 * scale}px`, height: `${240 * scale}px`, position: 'relative' }}>

@@ -27,7 +27,8 @@
 | [serde](https://crates.io/crates/serde) / [serde_json](https://crates.io/crates/serde_json) | Serialization | **MIT OR Apache-2.0** |
 | [serialport](https://crates.io/crates/serialport) | Serial port enumeration & I/O | **MPL-2.0** |
 | [tray-icon](https://crates.io/crates/tray-icon) | Windows system tray & menu | **MIT OR Apache-2.0** |
-| [image](https://crates.io/crates/image) | Tray icon ICO frame decoding | **MIT OR Apache-2.0** |
+| [image](https://crates.io/crates/image) | Tray icon ICO decoding & SD custom background RGB565 conversion | **MIT OR Apache-2.0** |
+| [fontdue](https://crates.io/crates/fontdue) | TrueType/OpenType glyph rasterization for custom LVGL `.bin` fonts | **MIT OR Apache-2.0 OR Zlib** |
 | [rust-embed](https://crates.io/crates/rust-embed) | Embedding `web/dist` into binary | **MIT** |
 | [chrono](https://crates.io/crates/chrono) | Local time & TZ offset calculation | **MIT OR Apache-2.0** |
 | [dirs](https://crates.io/crates/dirs) | Windows `%APPDATA%` path resolution | **MIT OR Apache-2.0** |

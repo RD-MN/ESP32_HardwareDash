@@ -6,6 +6,11 @@
 #include <stdio.h>
 #include <string.h>
 
+namespace {
+// Shared 1024 B transfer buffer across sd_get, bg_put_chunk, and font_put_chunk (single-threaded loopTask)
+uint8_t g_xfer_raw_buf[1024];
+} // namespace
+
 void SerialProtocol::init(RuntimeConfig* cfg, BacklightFsm* bl, StorageManager* storage, SdRingLogger* sd, UiManager* ui) {
     cfg_ = cfg;
     bl_ = bl;
@@ -152,9 +157,137 @@ void SerialProtocol::handle_line(const char* line, size_t len, uint32_t now_ms) 
             return;
         }
         bl_->on_serial_rx(now_ms);
+        ui_->invalidate_sd_bg(nullptr);
         const char* err_msg = nullptr;
         bool ok = sd_->wipe_card(current_unix_ts(now_ms), err_msg);
         send_ack("sd_wipe_ack", seq, ok, ok ? nullptr : err_msg);
+    } else if (strcmp(t, "bg_ls") == 0) {
+        bl_->on_serial_rx(now_ms);
+        JsonDocument out;
+        out["t"] = "bg_ls_res";
+        out["sd"] = sd_->is_ok();
+        JsonArray items = out["items"].to<JsonArray>();
+        sd_->list_backgrounds(items);
+        serializeJson(out, Serial);
+        Serial.write('\n');
+    } else if (strcmp(t, "bg_put_start") == 0) {
+        uint16_t seq = doc["seq"] | 0;
+        if (!verify_frame_crc(line, len, doc)) {
+            send_ack("bg_ack", seq, false, "bad_crc");
+            return;
+        }
+        bl_->on_serial_rx(now_ms);
+        const char* err_msg = nullptr;
+        bool ok = sd_->begin_bg_write(doc["name"] | "", doc["size"] | 0U, err_msg);
+        send_ack("bg_ack", seq, ok, ok ? nullptr : err_msg);
+    } else if (strcmp(t, "bg_put_chunk") == 0) {
+        uint16_t seq = doc["seq"] | 0;
+        if (!verify_frame_crc(line, len, doc)) {
+            send_ack("bg_ack", seq, false, "bad_crc");
+            return;
+        }
+        bl_->on_serial_rx(now_ms);
+        const char* b64 = doc["d"] | "";
+        size_t decoded_len = 0;
+        int rc = mbedtls_base64_decode(
+            g_xfer_raw_buf,
+            sizeof(g_xfer_raw_buf),
+            &decoded_len,
+            reinterpret_cast<const unsigned char*>(b64),
+            strlen(b64)
+        );
+        if (rc != 0 || decoded_len == 0) {
+            sd_->abort_bg_write();
+            send_ack("bg_ack", seq, false, "bad_b64");
+            return;
+        }
+        const char* err_msg = nullptr;
+        bool ok = sd_->write_bg_chunk(doc["off"] | 0U, g_xfer_raw_buf, decoded_len, err_msg);
+        send_ack("bg_ack", seq, ok, ok ? nullptr : err_msg);
+    } else if (strcmp(t, "bg_put_end") == 0) {
+        uint16_t seq = doc["seq"] | 0;
+        if (!verify_frame_crc(line, len, doc)) {
+            send_ack("bg_ack", seq, false, "bad_crc");
+            return;
+        }
+        bl_->on_serial_rx(now_ms);
+        ui_->invalidate_sd_bg(doc["name"] | "");
+        const char* err_msg = nullptr;
+        bool ok = sd_->finish_bg_write(err_msg);
+        send_ack("bg_ack", seq, ok, ok ? nullptr : err_msg);
+    } else if (strcmp(t, "bg_del") == 0) {
+        uint16_t seq = doc["seq"] | 0;
+        if (!verify_frame_crc(line, len, doc)) {
+            send_ack("bg_ack", seq, false, "bad_crc");
+            return;
+        }
+        bl_->on_serial_rx(now_ms);
+        const char* name = doc["name"] | "";
+        ui_->invalidate_sd_bg(name);
+        const char* err_msg = nullptr;
+        bool ok = sd_->delete_bg(name, err_msg);
+        send_ack("bg_ack", seq, ok, ok ? nullptr : err_msg);
+    } else if (strcmp(t, "font_ls") == 0) {
+        bl_->on_serial_rx(now_ms);
+        JsonDocument out;
+        out["t"] = "font_ls_res";
+        JsonArray ids = out["ids"].to<JsonArray>();
+        storage_->list_fonts(ids);
+        serializeJson(out, Serial);
+        Serial.write('\n');
+    } else if (strcmp(t, "font_put_start") == 0) {
+        uint16_t seq = doc["seq"] | 0;
+        if (!verify_frame_crc(line, len, doc)) {
+            send_ack("font_ack", seq, false, "bad_crc");
+            return;
+        }
+        bl_->on_serial_rx(now_ms);
+        const char* err_msg = nullptr;
+        bool ok = storage_->begin_font_write(doc["id"] | "", doc["size"] | 0U, err_msg);
+        send_ack("font_ack", seq, ok, ok ? nullptr : err_msg);
+    } else if (strcmp(t, "font_put_chunk") == 0) {
+        uint16_t seq = doc["seq"] | 0;
+        if (!verify_frame_crc(line, len, doc)) {
+            send_ack("font_ack", seq, false, "bad_crc");
+            return;
+        }
+        bl_->on_serial_rx(now_ms);
+        const char* b64 = doc["d"] | "";
+        size_t decoded_len = 0;
+        int rc = mbedtls_base64_decode(
+            g_xfer_raw_buf,
+            sizeof(g_xfer_raw_buf),
+            &decoded_len,
+            reinterpret_cast<const unsigned char*>(b64),
+            strlen(b64)
+        );
+        if (rc != 0 || decoded_len == 0) {
+            storage_->abort_font_write();
+            send_ack("font_ack", seq, false, "bad_b64");
+            return;
+        }
+        const char* err_msg = nullptr;
+        bool ok = storage_->write_font_chunk(doc["off"] | 0U, g_xfer_raw_buf, decoded_len, err_msg);
+        send_ack("font_ack", seq, ok, ok ? nullptr : err_msg);
+    } else if (strcmp(t, "font_put_end") == 0) {
+        uint16_t seq = doc["seq"] | 0;
+        if (!verify_frame_crc(line, len, doc)) {
+            send_ack("font_ack", seq, false, "bad_crc");
+            return;
+        }
+        bl_->on_serial_rx(now_ms);
+        const char* err_msg = nullptr;
+        bool ok = storage_->finish_font_write(err_msg);
+        send_ack("font_ack", seq, ok, ok ? nullptr : err_msg);
+    } else if (strcmp(t, "font_prune") == 0) {
+        uint16_t seq = doc["seq"] | 0;
+        if (!verify_frame_crc(line, len, doc)) {
+            send_ack("font_ack", seq, false, "bad_crc");
+            return;
+        }
+        bl_->on_serial_rx(now_ms);
+        bool ok = storage_->prune_fonts(doc["keep"].as<JsonArrayConst>());
+        send_ack("font_ack", seq, ok, ok ? nullptr : "prune_failed");
     }
 }
 
@@ -293,9 +426,7 @@ void SerialProtocol::handle_sd_get(JsonDocument& doc) {
     uint32_t offset = doc["off"] | 0U;
     uint16_t seq = doc["seq"] | 0;
 
-    // Static buffers (1024 B) fit dram0_0_seg & keep 8KB loopTask stack safe while 2x speeding up SD downloads
-    static uint8_t raw_buf[1024];
-    int n = sd_->read_chunk(filename, offset, raw_buf, sizeof(raw_buf));
+    int n = sd_->read_chunk(filename, offset, g_xfer_raw_buf, sizeof(g_xfer_raw_buf));
     if (n < 0) {
         send_ack("sd_err", seq, false, "open_failed");
         return;
@@ -311,7 +442,7 @@ void SerialProtocol::handle_sd_get(JsonDocument& doc) {
 
     static unsigned char b64[1400];
     size_t b64_len = 0;
-    mbedtls_base64_encode(b64, sizeof(b64), &b64_len, raw_buf, static_cast<size_t>(n));
+    mbedtls_base64_encode(b64, sizeof(b64), &b64_len, g_xfer_raw_buf, static_cast<size_t>(n));
     b64[b64_len] = '\0';
 
     JsonDocument out;
@@ -319,7 +450,7 @@ void SerialProtocol::handle_sd_get(JsonDocument& doc) {
     out["seq"] = seq;
     out["off"] = offset;
     out["d"] = reinterpret_cast<const char*>(b64);
-    out["crc"] = crc8_maxim(raw_buf, static_cast<size_t>(n));
+    out["crc"] = crc8_maxim(g_xfer_raw_buf, static_cast<size_t>(n));
     serializeJson(out, Serial);
     Serial.write('\n');
 }

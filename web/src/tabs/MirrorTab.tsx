@@ -11,6 +11,7 @@ interface Props {
   downHistory: number[];
   upHistory: number[];
   sparkHistories: Record<string, number[]>;
+  customBgUrl?: string | null;
   onSwitchScreen: (id: number) => void;
 }
 
@@ -25,6 +26,7 @@ export function MirrorTab({
   downHistory,
   upHistory,
   sparkHistories,
+  customBgUrl,
   onSwitchScreen,
 }: Props) {
   const [scale, setScale] = useState<number>(2);
@@ -92,6 +94,7 @@ export function MirrorTab({
             downHistory={downHistory}
             upHistory={upHistory}
             sparkHistories={sparkHistories}
+            customBgUrl={customBgUrl}
             onSwitchScreen={onSwitchScreen}
           />
         </div>

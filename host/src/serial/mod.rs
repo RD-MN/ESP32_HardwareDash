@@ -1,14 +1,16 @@
+use crate::assets::fonts::FontCatalog;
 use crate::config::AppConfig;
 use crate::protocol::{
-    crc8_maxim, frame_with_crc, AckMsg, CfgSetMsg, HelloAck, HelloMsg, Layout, LayoutResetMsg,
-    LayoutSetMsg, ScrMsg, SdChunkMsg, SdFileEntry, SdGetMsg, SdLsMsg, SdLsRes, SdWipeMsg,
-    PROTO_VERSION,
+    crc8_maxim, frame_with_crc, AckMsg, BgDelMsg, BgLsMsg, BgLsRes, BgPutChunkMsg, BgPutEndMsg,
+    BgPutStartMsg, CfgSetMsg, FontLsMsg, FontLsRes, FontPruneMsg, FontPutChunkMsg, FontPutEndMsg,
+    FontPutStartMsg, HelloAck, HelloMsg, Layout, LayoutResetMsg, LayoutSetMsg, ScrMsg, SdChunkMsg,
+    SdFileEntry, SdGetMsg, SdLsMsg, SdLsRes, SdWipeMsg, PROTO_VERSION,
 };
 use base64::Engine;
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serialport::{SerialPort, SerialPortType};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -42,6 +44,16 @@ pub enum SerialCommand {
         reply: oneshot::Sender<Result<Vec<u8>, String>>,
     },
     WipeSd(oneshot::Sender<Result<(), String>>),
+    ListSdBackgrounds(oneshot::Sender<Result<(bool, Vec<String>), String>>),
+    UploadSdBackground {
+        name: String,
+        bin: Vec<u8>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    DeleteSdBackground {
+        name: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     Reconnect,
 }
 
@@ -265,6 +277,7 @@ fn open_and_handshake(
 pub fn spawn_serial_worker(
     cfg: Arc<RwLock<AppConfig>>,
     status: Arc<RwLock<DeviceStatus>>,
+    fonts: Arc<FontCatalog>,
     mut rx: mpsc::Receiver<SerialCommand>,
     on_screen_from_device: tokio::sync::broadcast::Sender<u8>,
     ws_tx: tokio::sync::broadcast::Sender<crate::web::WsEvent>,
@@ -333,6 +346,15 @@ pub fn spawn_serial_worker(
                         SerialCommand::WipeSd(tx) => {
                             let _ = tx.send(Err("ESP32 not connected".into()));
                         }
+                        SerialCommand::ListSdBackgrounds(tx) => {
+                            let _ = tx.send(Ok((false, Vec::new())));
+                        }
+                        SerialCommand::UploadSdBackground { reply, .. } => {
+                            let _ = reply.send(Err("ESP32 not connected".into()));
+                        }
+                        SerialCommand::DeleteSdBackground { reply, .. } => {
+                            let _ = reply.send(Err("ESP32 not connected".into()));
+                        }
                         _ => {}
                     }
                 }
@@ -364,23 +386,12 @@ pub fn spawn_serial_worker(
             let _ = ws_tx.send(crate::web::WsEvent::Status(status_snap));
             let _ = on_screen_from_device.send(ack.scr);
 
-            // Sync runtime config on connect, and push host layout if newer/different
+            // Sync runtime config on connect
             seq = seq.wrapping_add(1);
             let mut init_cfg = cfg_snapshot;
             init_cfg.seq = seq;
             if let Ok(line) = frame_with_crc(&init_cfg) {
                 let _ = writeln!(port, "{line}");
-            }
-            if layout.ver != ack.layout_ver {
-                seq = seq.wrapping_add(1);
-                if let Ok(line) = frame_with_crc(&LayoutSetMsg {
-                    t: "layout_set",
-                    seq,
-                    save: true,
-                    layout: &layout,
-                }) {
-                    let _ = writeln!(port, "{line}");
-                }
             }
 
             let Ok(clone) = port.try_clone() else {
@@ -398,6 +409,46 @@ pub fn spawn_serial_worker(
                 continue;
             };
             let mut reader = BufReader::new(clone);
+            let mut device_fonts: HashSet<String> = exec_font_ls(
+                &mut port,
+                &mut reader,
+                &status,
+                &on_screen_from_device,
+            )
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+
+            if layout.ver != ack.layout_ver
+                || layout.widgets.iter().any(|w| {
+                    w.font_family.as_deref().is_some_and(|s| !s.is_empty() && s != "montserrat")
+                        || w.bold.unwrap_or(false)
+                        || w.italic.unwrap_or(false)
+                        || w.font.is_some_and(|sz| !matches!(sz, 12 | 14 | 16 | 18 | 20 | 22 | 28 | 36))
+                })
+            {
+                if let Ok(resolved) = sync_fonts_for_layout(
+                    &mut port,
+                    &mut reader,
+                    &fonts,
+                    &layout,
+                    &mut device_fonts,
+                    &mut seq,
+                    &status,
+                    &on_screen_from_device,
+                ) {
+                    seq = seq.wrapping_add(1);
+                    if let Ok(line) = frame_with_crc(&LayoutSetMsg {
+                        t: "layout_set",
+                        seq,
+                        save: true,
+                        layout: &resolved,
+                    }) {
+                        let _ = writeln!(port, "{line}");
+                        let _ = port.flush();
+                    }
+                }
+            }
             let mut last_rtc_sync = Instant::now();
             let mut last_tick_json: Option<String> = None;
             let mut line_buf = String::new();
@@ -475,12 +526,23 @@ pub fn spawn_serial_worker(
                 }
 
                 if let Some(l) = pending_preview {
+                    let resolved = sync_fonts_for_layout(
+                        &mut port,
+                        &mut reader,
+                        &fonts,
+                        &l,
+                        &mut device_fonts,
+                        &mut seq,
+                        &status,
+                        &on_screen_from_device,
+                    )
+                    .unwrap_or(l);
                     seq = seq.wrapping_add(1);
                     if let Ok(line) = frame_with_crc(&LayoutSetMsg {
                         t: "layout_set",
                         seq,
                         save: false,
-                        layout: &l,
+                        layout: &resolved,
                     }) {
                         if writeln!(port, "{line}").is_err() {
                             break;
@@ -507,12 +569,33 @@ pub fn spawn_serial_worker(
                             }
                         }
                         SerialCommand::PushLayout(l) => {
+                            let resolved = sync_fonts_for_layout(
+                                &mut port,
+                                &mut reader,
+                                &fonts,
+                                &l,
+                                &mut device_fonts,
+                                &mut seq,
+                                &status,
+                                &on_screen_from_device,
+                            )
+                            .unwrap_or_else(|e| {
+                                warn!("font sync error before save: {e}");
+                                l.clone()
+                            });
+                            let keep: Vec<String> = resolved
+                                .widgets
+                                .iter()
+                                .filter_map(|w| w.font_bin.clone())
+                                .collect::<HashSet<_>>()
+                                .into_iter()
+                                .collect();
                             seq = seq.wrapping_add(1);
                             if let Ok(line) = frame_with_crc(&LayoutSetMsg {
                                 t: "layout_set",
                                 seq,
                                 save: true,
-                                layout: &l,
+                                layout: &resolved,
                             }) {
                                 if writeln!(port, "{line}").is_err() {
                                     broken = true;
@@ -522,7 +605,24 @@ pub fn spawn_serial_worker(
                                     let _ = writeln!(port, "{tick}");
                                 }
                                 let _ = port.flush();
-                                status.blocking_write().layout_ver = l.ver;
+                                let _ = await_ack(
+                                    &mut reader,
+                                    "layout_ack",
+                                    seq,
+                                    Duration::from_secs(3),
+                                    &status,
+                                    &on_screen_from_device,
+                                );
+                                let _ = exec_font_prune(
+                                    &mut port,
+                                    &mut reader,
+                                    &keep,
+                                    &mut seq,
+                                    &status,
+                                    &on_screen_from_device,
+                                );
+                                device_fonts = keep.into_iter().collect();
+                                status.blocking_write().layout_ver = resolved.ver;
                             }
                         }
                         SerialCommand::ResetLayout => {
@@ -596,6 +696,49 @@ pub fn spawn_serial_worker(
                                         let _ = ws_tx.send(crate::web::WsEvent::Status(st.clone()));
                                     }
                                     let _ = reply.send(Err(proto_err));
+                                }
+                                Err(io_err) => {
+                                    broken = true;
+                                    let _ = reply.send(Err(io_err));
+                                    break;
+                                }
+                            }
+                        }
+                        SerialCommand::ListSdBackgrounds(reply) => {
+                            match exec_bg_ls(&mut port, &mut reader, &status, &on_screen_from_device) {
+                                Ok(res) => {
+                                    if let Ok((sd_ok, _)) = &res {
+                                        let mut st = status.blocking_write();
+                                        if st.sd_ok != *sd_ok {
+                                            st.sd_ok = *sd_ok;
+                                            let _ = ws_tx.send(crate::web::WsEvent::Status(st.clone()));
+                                        }
+                                    }
+                                    let _ = reply.send(res);
+                                }
+                                Err(io_err) => {
+                                    broken = true;
+                                    let _ = reply.send(Err(io_err));
+                                    break;
+                                }
+                            }
+                        }
+                        SerialCommand::UploadSdBackground { name, bin, reply } => {
+                            match exec_bg_upload(&mut port, &mut reader, &name, &bin, &mut seq, &status, &on_screen_from_device) {
+                                Ok(res) => {
+                                    let _ = reply.send(res);
+                                }
+                                Err(io_err) => {
+                                    broken = true;
+                                    let _ = reply.send(Err(io_err));
+                                    break;
+                                }
+                            }
+                        }
+                        SerialCommand::DeleteSdBackground { name, reply } => {
+                            match exec_bg_delete(&mut port, &mut reader, &name, &mut seq, &status, &on_screen_from_device) {
+                                Ok(res) => {
+                                    let _ = reply.send(res);
                                 }
                                 Err(io_err) => {
                                     broken = true;
@@ -800,6 +943,295 @@ fn exec_sd_wipe(
         }
     }
     Err("sd_wipe timeout".into())
+}
+
+const UPLOAD_CHUNK_BYTES: usize = 1024;
+
+fn await_ack(
+    reader: &mut BufReader<Box<dyn SerialPort>>,
+    expected_t: &str,
+    expected_seq: u16,
+    timeout: Duration,
+    status: &Arc<RwLock<DeviceStatus>>,
+    on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
+) -> Result<Result<(), String>, String> {
+    let deadline = Instant::now() + timeout;
+    let mut line = String::new();
+    while Instant::now() < deadline {
+        match read_line_bounded(reader, &mut line, MAX_SERIAL_LINE_BYTES) {
+            Ok(0) => return Err("serial closed".into()),
+            Ok(_) => {
+                let trimmed = line.trim();
+                if let Ok(ack) = serde_json::from_str::<AckMsg>(trimmed) {
+                    if ack.t == expected_t && ack.seq == expected_seq {
+                        if ack.ok {
+                            return Ok(Ok(()));
+                        }
+                        return Ok(Err(ack.err.unwrap_or_else(|| format!("{expected_t}_failed"))));
+                    }
+                } else {
+                    handle_inbound_scr(trimmed, status, on_screen_from_device);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(Err(format!("{expected_t} timeout")))
+}
+
+fn exec_bg_ls(
+    port: &mut Box<dyn SerialPort>,
+    reader: &mut BufReader<Box<dyn SerialPort>>,
+    status: &Arc<RwLock<DeviceStatus>>,
+    on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
+) -> Result<Result<(bool, Vec<String>), String>, String> {
+    let req = serde_json::to_string(&BgLsMsg { t: "bg_ls" }).map_err(|e| e.to_string())?;
+    writeln!(port, "{req}").map_err(|e| e.to_string())?;
+    port.flush().map_err(|e| e.to_string())?;
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut line = String::new();
+    while Instant::now() < deadline {
+        match read_line_bounded(reader, &mut line, MAX_SERIAL_LINE_BYTES) {
+            Ok(0) => return Err("serial closed".into()),
+            Ok(_) => {
+                let trimmed = line.trim();
+                if let Ok(res) = serde_json::from_str::<BgLsRes>(trimmed) {
+                    if res.t == "bg_ls_res" {
+                        return Ok(Ok((res.sd, res.items)));
+                    }
+                } else {
+                    handle_inbound_scr(trimmed, status, on_screen_from_device);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(Err("bg_ls timeout".into()))
+}
+
+fn exec_bg_upload(
+    port: &mut Box<dyn SerialPort>,
+    reader: &mut BufReader<Box<dyn SerialPort>>,
+    name: &str,
+    bin: &[u8],
+    seq: &mut u16,
+    status: &Arc<RwLock<DeviceStatus>>,
+    on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
+) -> Result<Result<(), String>, String> {
+    *seq = seq.wrapping_add(1);
+    let start = frame_with_crc(&BgPutStartMsg {
+        t: "bg_put_start",
+        seq: *seq,
+        name,
+        size: bin.len(),
+    })
+    .map_err(|e| e.to_string())?;
+    writeln!(port, "{start}").map_err(|e| e.to_string())?;
+    port.flush().map_err(|e| e.to_string())?;
+    match await_ack(reader, "bg_ack", *seq, Duration::from_secs(3), status, on_screen_from_device)? {
+        Ok(()) => {}
+        Err(e) => return Ok(Err(e)),
+    }
+
+    let mut off = 0usize;
+    while off < bin.len() {
+        let end = (off + UPLOAD_CHUNK_BYTES).min(bin.len());
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bin[off..end]);
+        *seq = seq.wrapping_add(1);
+        let chunk = frame_with_crc(&BgPutChunkMsg {
+            t: "bg_put_chunk",
+            seq: *seq,
+            off,
+            d: &b64,
+        })
+        .map_err(|e| e.to_string())?;
+        writeln!(port, "{chunk}").map_err(|e| e.to_string())?;
+        port.flush().map_err(|e| e.to_string())?;
+        match await_ack(reader, "bg_ack", *seq, Duration::from_secs(3), status, on_screen_from_device)? {
+            Ok(()) => {}
+            Err(e) => return Ok(Err(e)),
+        }
+        off = end;
+    }
+
+    *seq = seq.wrapping_add(1);
+    let fin = frame_with_crc(&BgPutEndMsg {
+        t: "bg_put_end",
+        seq: *seq,
+        name,
+    })
+    .map_err(|e| e.to_string())?;
+    writeln!(port, "{fin}").map_err(|e| e.to_string())?;
+    port.flush().map_err(|e| e.to_string())?;
+    await_ack(reader, "bg_ack", *seq, Duration::from_secs(3), status, on_screen_from_device)
+}
+
+fn exec_bg_delete(
+    port: &mut Box<dyn SerialPort>,
+    reader: &mut BufReader<Box<dyn SerialPort>>,
+    name: &str,
+    seq: &mut u16,
+    status: &Arc<RwLock<DeviceStatus>>,
+    on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
+) -> Result<Result<(), String>, String> {
+    *seq = seq.wrapping_add(1);
+    let req = frame_with_crc(&BgDelMsg {
+        t: "bg_del",
+        seq: *seq,
+        name,
+    })
+    .map_err(|e| e.to_string())?;
+    writeln!(port, "{req}").map_err(|e| e.to_string())?;
+    port.flush().map_err(|e| e.to_string())?;
+    await_ack(reader, "bg_ack", *seq, Duration::from_secs(3), status, on_screen_from_device)
+}
+
+fn exec_font_ls(
+    port: &mut Box<dyn SerialPort>,
+    reader: &mut BufReader<Box<dyn SerialPort>>,
+    status: &Arc<RwLock<DeviceStatus>>,
+    on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
+) -> Result<Vec<String>, String> {
+    let req = serde_json::to_string(&FontLsMsg { t: "font_ls" }).map_err(|e| e.to_string())?;
+    writeln!(port, "{req}").map_err(|e| e.to_string())?;
+    port.flush().map_err(|e| e.to_string())?;
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut line = String::new();
+    while Instant::now() < deadline {
+        match read_line_bounded(reader, &mut line, MAX_SERIAL_LINE_BYTES) {
+            Ok(0) => return Err("serial closed".into()),
+            Ok(_) => {
+                let trimmed = line.trim();
+                if let Ok(res) = serde_json::from_str::<FontLsRes>(trimmed) {
+                    if res.t == "font_ls_res" {
+                        return Ok(res.ids);
+                    }
+                } else {
+                    handle_inbound_scr(trimmed, status, on_screen_from_device);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("font_ls timeout".into())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_font_upload(
+    port: &mut Box<dyn SerialPort>,
+    reader: &mut BufReader<Box<dyn SerialPort>>,
+    id: &str,
+    bin: &[u8],
+    seq: &mut u16,
+    status: &Arc<RwLock<DeviceStatus>>,
+    on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
+) -> Result<(), String> {
+    *seq = seq.wrapping_add(1);
+    let start = frame_with_crc(&FontPutStartMsg {
+        t: "font_put_start",
+        seq: *seq,
+        id,
+        size: bin.len(),
+    })
+    .map_err(|e| e.to_string())?;
+    writeln!(port, "{start}").map_err(|e| e.to_string())?;
+    port.flush().map_err(|e| e.to_string())?;
+    await_ack(reader, "font_ack", *seq, Duration::from_secs(3), status, on_screen_from_device)??;
+
+    let mut off = 0usize;
+    while off < bin.len() {
+        let end = (off + UPLOAD_CHUNK_BYTES).min(bin.len());
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bin[off..end]);
+        *seq = seq.wrapping_add(1);
+        let chunk = frame_with_crc(&FontPutChunkMsg {
+            t: "font_put_chunk",
+            seq: *seq,
+            off,
+            d: &b64,
+        })
+        .map_err(|e| e.to_string())?;
+        writeln!(port, "{chunk}").map_err(|e| e.to_string())?;
+        port.flush().map_err(|e| e.to_string())?;
+        await_ack(reader, "font_ack", *seq, Duration::from_secs(3), status, on_screen_from_device)??;
+        off = end;
+    }
+
+    *seq = seq.wrapping_add(1);
+    let fin = frame_with_crc(&FontPutEndMsg {
+        t: "font_put_end",
+        seq: *seq,
+        id,
+    })
+    .map_err(|e| e.to_string())?;
+    writeln!(port, "{fin}").map_err(|e| e.to_string())?;
+    port.flush().map_err(|e| e.to_string())?;
+    await_ack(reader, "font_ack", *seq, Duration::from_secs(3), status, on_screen_from_device)??;
+    Ok(())
+}
+
+fn exec_font_prune(
+    port: &mut Box<dyn SerialPort>,
+    reader: &mut BufReader<Box<dyn SerialPort>>,
+    keep: &[String],
+    seq: &mut u16,
+    status: &Arc<RwLock<DeviceStatus>>,
+    on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
+) -> Result<(), String> {
+    *seq = seq.wrapping_add(1);
+    let req = frame_with_crc(&FontPruneMsg {
+        t: "font_prune",
+        seq: *seq,
+        keep,
+    })
+    .map_err(|e| e.to_string())?;
+    writeln!(port, "{req}").map_err(|e| e.to_string())?;
+    port.flush().map_err(|e| e.to_string())?;
+    await_ack(reader, "font_ack", *seq, Duration::from_secs(3), status, on_screen_from_device)??;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_fonts_for_layout(
+    port: &mut Box<dyn SerialPort>,
+    reader: &mut BufReader<Box<dyn SerialPort>>,
+    fonts: &FontCatalog,
+    layout: &Layout,
+    device_fonts: &mut HashSet<String>,
+    seq: &mut u16,
+    status: &Arc<RwLock<DeviceStatus>>,
+    on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
+) -> Result<Layout, String> {
+    let (resolved, needed) = fonts.prepare_layout(layout)?;
+    for (id, bin) in needed {
+        if device_fonts.contains(&id) {
+            continue;
+        }
+        if let Err(e) = exec_font_upload(port, reader, &id, &bin, seq, status, on_screen_from_device) {
+            warn!("font upload failed for {id}: {e}");
+            if e == "flash_full" {
+                let keep: Vec<String> = resolved
+                    .widgets
+                    .iter()
+                    .filter_map(|w| w.font_bin.clone())
+                    .collect();
+                let _ = exec_font_prune(port, reader, &keep, seq, status, on_screen_from_device);
+                device_fonts.retain(|x| keep.contains(x));
+                exec_font_upload(port, reader, &id, &bin, seq, status, on_screen_from_device)?;
+            } else {
+                return Err(e);
+            }
+        }
+        device_fonts.insert(id);
+    }
+    Ok(resolved)
 }
 
 #[cfg(test)]

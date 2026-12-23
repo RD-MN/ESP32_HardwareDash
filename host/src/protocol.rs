@@ -66,6 +66,14 @@ pub struct Widget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_bin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub align: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -102,7 +110,12 @@ pub fn is_valid_hex_color(s: &str) -> bool {
 }
 
 pub fn validate_layout(layout: &Layout) -> Result<(), String> {
-    if !matches!(layout.bg.as_str(), "none" | "slate" | "obsidian_gold") {
+    let valid_bg = matches!(layout.bg.as_str(), "none" | "slate" | "obsidian_gold")
+        || layout
+            .bg
+            .strip_prefix("sd:")
+            .is_some_and(crate::assets::bg::is_valid_asset_name);
+    if !valid_bg {
         return Err(format!("unsupported background preset '{}'", layout.bg));
     }
     if !is_valid_hex_color(&layout.bg_color) {
@@ -126,8 +139,18 @@ pub fn validate_layout(layout: &Layout) -> Result<(), String> {
             return Err(format!("invalid widget type '{}'", w.widget_type));
         }
         if let Some(f) = w.font {
-            if !matches!(f, 12 | 14 | 16 | 18 | 20 | 22 | 28 | 36) {
-                return Err(format!("unsupported font size {f}"));
+            if !(8..=64).contains(&f) {
+                return Err(format!("unsupported font size {f} (expected 8..=64)"));
+            }
+        }
+        if let Some(ref fam) = w.font_family {
+            if fam.len() > 64 || fam.bytes().any(|b| b.is_ascii_control()) {
+                return Err(format!("widget '{}' invalid font_family", w.id));
+            }
+        }
+        if let Some(ref fid) = w.font_bin {
+            if !crate::assets::bg::is_valid_asset_name(fid) {
+                return Err(format!("widget '{}' invalid font_bin '{fid}'", w.id));
             }
         }
         let x_end = w
@@ -347,6 +370,91 @@ pub struct SdChunkMsg {
     pub off: u64,
     pub d: String,
     pub crc: u8,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BgLsMsg {
+    pub t: &'static str,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BgLsRes {
+    pub t: String,
+    pub sd: bool,
+    #[serde(default)]
+    pub items: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BgPutStartMsg<'a> {
+    pub t: &'static str,
+    pub seq: u16,
+    pub name: &'a str,
+    pub size: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BgPutChunkMsg<'a> {
+    pub t: &'static str,
+    pub seq: u16,
+    pub off: usize,
+    pub d: &'a str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BgPutEndMsg<'a> {
+    pub t: &'static str,
+    pub seq: u16,
+    pub name: &'a str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BgDelMsg<'a> {
+    pub t: &'static str,
+    pub seq: u16,
+    pub name: &'a str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FontLsMsg {
+    pub t: &'static str,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FontLsRes {
+    pub t: String,
+    #[serde(default)]
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FontPutStartMsg<'a> {
+    pub t: &'static str,
+    pub seq: u16,
+    pub id: &'a str,
+    pub size: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FontPutChunkMsg<'a> {
+    pub t: &'static str,
+    pub seq: u16,
+    pub off: usize,
+    pub d: &'a str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FontPutEndMsg<'a> {
+    pub t: &'static str,
+    pub seq: u16,
+    pub id: &'a str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FontPruneMsg<'a> {
+    pub t: &'static str,
+    pub seq: u16,
+    pub keep: &'a [String],
 }
 
 #[derive(Debug, Clone, Deserialize)]

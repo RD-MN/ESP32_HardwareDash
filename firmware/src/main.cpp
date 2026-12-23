@@ -48,7 +48,7 @@ void setup() {
 
     JsonDocument layout_doc;
     g_storage.load_layout(layout_doc);
-    g_ui.init(layout_doc, on_ui_screen_changed);
+    g_ui.init(layout_doc, on_ui_screen_changed, &g_sd, &g_storage);
 
     g_touch.init(g_cfg, on_touch_swipe);
     g_proto.init(&g_cfg, &g_bl_fsm, &g_storage, &g_sd, &g_ui);

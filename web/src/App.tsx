@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
-import { api, createWsClient, onUnauthorized, setSavedPin, UnauthorizedError } from './api';
+import { api, createWsClient, ensureWidgetFontsLoaded, onUnauthorized, setSavedPin, UnauthorizedError } from './api';
 import { EditorTab } from './tabs/EditorTab';
 import { LogViewerTab } from './tabs/LogViewerTab';
 import { MirrorTab } from './tabs/MirrorTab';
 import { SensorsTab } from './tabs/SensorsTab';
 import { SettingsTab } from './tabs/SettingsTab';
-import type { AppConfig, DeviceStatus, Layout, PortInfo, Screen3Data, WsEvent } from './types';
+import type { AppConfig, DeviceStatus, FontFamilyItem, Layout, PortInfo, Screen3Data, WsEvent } from './types';
 
 type Tab = 'mirror' | 'sensors' | 'editor' | 'logs' | 'settings';
 
@@ -38,13 +38,63 @@ export function App() {
   const [s3Data, setS3Data] = useState<Screen3Data>(EMPTY_S3);
   const [downHist, setDownHist] = useState<number[]>([]);
   const [upHist, setUpHist] = useState<number[]>([]);
+  const [customBgUrl, setCustomBgUrl] = useState<string | null>(null);
+  const [bgPreviewRev, setBgPreviewRev] = useState(0);
+  const [fonts, setFonts] = useState<FontFamilyItem[]>([]);
   const sparkHistRef = useRef<Record<string, number[]>>(Object.create(null));
   const wsRef = useRef<ReturnType<typeof createWsClient> | null>(null);
 
+  const activeBg = config?.layout.bg ?? '';
+  useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+    if (!activeBg.startsWith('sd:') || needPin) {
+      setCustomBgUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      return;
+    }
+    const name = activeBg.slice(3);
+    api
+      .fetchBackgroundPreviewUrl(name)
+      .then((url) => {
+        if (!active) {
+          if (url) URL.revokeObjectURL(url);
+          return;
+        }
+        createdUrl = url;
+        setCustomBgUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return url;
+        });
+      })
+      .catch(() => {
+        if (active) {
+          setCustomBgUrl((prev) => {
+            if (prev) URL.revokeObjectURL(prev);
+            return null;
+          });
+        }
+      });
+    return () => {
+      active = false;
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
+  }, [activeBg, needPin, bgPreviewRev]);
+
   const loadBootstrap = useCallback(async () => {
     try {
-      const [cfg, st] = await Promise.all([api.getConfig(), api.status()]);
+      const [cfg, st, fontList] = await Promise.all([
+        api.getConfig(),
+        api.status(),
+        api.listFonts().catch(() => [] as FontFamilyItem[]),
+      ]);
       setConfig(cfg);
+      setFonts(fontList);
+      ensureWidgetFontsLoaded(cfg.layout.widgets, fontList);
       setLayoutRev((r) => r + 1);
       setDevice(st.device);
       setPorts(st.ports);
@@ -240,6 +290,7 @@ export function App() {
               downHistory={downHist}
               upHistory={upHist}
               sparkHistories={sparkHistRef.current}
+              customBgUrl={customBgUrl}
               onSwitchScreen={handleSwitchScreen}
             />
           )}
@@ -259,6 +310,11 @@ export function App() {
               s3Data={s3Data}
               sparkHistories={sparkHistRef.current}
               knownSensorKeys={Object.keys(liveValues)}
+              fonts={fonts}
+              customBgUrl={customBgUrl}
+              sdOk={device.sd_ok}
+              connected={device.connected}
+              onBgChanged={() => setBgPreviewRev((r) => r + 1)}
               onLivePreview={handleLivePreview}
               onSaveLayout={handleSaveLayout}
               onResetLayout={handleResetLayout}

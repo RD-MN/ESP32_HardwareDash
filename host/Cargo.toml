@@ -1,6 +1,6 @@
 [package]
 name = "esp32-hwm-host"
-version = "2.0.4"
+version = "2.0.5"
 edition = "2021"
 
 [dependencies]
@@ -8,7 +8,8 @@ axum = { version = "0.8", features = ["ws", "json"] }
 base64 = "0.22"
 chrono = "0.4"
 dirs = "6"
-image = { version = "0.25", default-features = false, features = ["ico"] }
+fontdue = "0.9"
+image = { version = "0.25", default-features = false, features = ["ico", "png", "jpeg", "webp", "bmp", "gif"] }
 mime_guess = "2"
 rust-embed = "8"
 serde = { version = "1", features = ["derive"] }

@@ -11,14 +11,18 @@
 
 using ScreenChangeCallback = void (*)(uint8_t new_screen_id);
 
+class SdRingLogger;
+class StorageManager;
+
 class UiManager {
 public:
-    void init(const JsonDocument& layout_doc, ScreenChangeCallback on_local_change);
+    void init(const JsonDocument& layout_doc, ScreenChangeCallback on_local_change, SdRingLogger* sd = nullptr, StorageManager* storage = nullptr);
     void switch_screen(uint8_t idx, bool notify_host);
     void step_screen(int8_t delta); // +1 or -1 wrapping 0<->1<->2
     uint8_t active_screen() const { return active_idx_; }
 
     bool apply_screen1_layout(JsonObjectConst layout_obj);
+    void invalidate_sd_bg(const char* name_or_null);
     void update_tick(JsonObjectConst tick_doc);
     void update_clock(uint8_t hour, uint8_t minute);
 

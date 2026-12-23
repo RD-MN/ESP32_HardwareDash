@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { api, ensureWidgetFontsLoaded } from '../api';
 import { DisplayCanvas } from '../components/DisplayCanvas';
-import type { BgPreset, FontSize, Layout, Screen3Data, TextAlign, Widget, WidgetType } from '../types';
+import {
+  buildFmt,
+  parseFmt,
+  previewFmt,
+  suggestFormatForSensor,
+  UNIT_CHIPS,
+} from '../utils/formatBuilder';
+import type { BgItem, BgPreset, FontFamilyItem, FontSize, Layout, Screen3Data, TextAlign, Widget, WidgetType } from '../types';
 
 interface Props {
   layout: Layout;
@@ -9,12 +17,17 @@ interface Props {
   s3Data: Screen3Data;
   sparkHistories: Record<string, number[]>;
   knownSensorKeys: string[];
+  fonts: FontFamilyItem[];
+  customBgUrl?: string | null;
+  sdOk: boolean;
+  connected: boolean;
+  onBgChanged: () => void;
   onLivePreview: (layout: Layout) => void;
   onSaveLayout: (layout: Layout) => Promise<void>;
   onResetLayout: () => Promise<void>;
 }
 
-const FONT_SIZES: FontSize[] = [12, 14, 16, 18, 20, 22, 28, 36];
+const FONT_SIZES: FontSize[] = [12, 14, 16, 18, 20, 22, 24, 28, 32, 36];
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -31,6 +44,11 @@ export function EditorTab({
   s3Data,
   sparkHistories,
   knownSensorKeys,
+  fonts,
+  customBgUrl,
+  sdOk,
+  connected,
+  onBgChanged,
   onLivePreview,
   onSaveLayout,
   onResetLayout,
@@ -40,6 +58,14 @@ export function EditorTab({
   const [gridSnap, setGridSnap] = useState<number>(4);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [showRawFmt, setShowRawFmt] = useState(false);
+  const [customSizeMode, setCustomSizeMode] = useState(false);
+  const [sdBgs, setSdBgs] = useState<BgItem[]>([]);
+  const [bgFile, setBgFile] = useState<File | null>(null);
+  const [bgName, setBgName] = useState('');
+  const [bgFit, setBgFit] = useState<'cover' | 'contain'>('cover');
+  const [bgBusy, setBgBusy] = useState(false);
+  const [bgMsg, setBgMsg] = useState<string | null>(null);
   const [hostWidth, setHostWidth] = useState<number>(640);
   const canvasHostRef = useRef<HTMLDivElement>(null);
   const debounceRef = useRef<number | null>(null);
@@ -65,6 +91,86 @@ export function EditorTab({
       dragCleanupRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    ensureWidgetFontsLoaded(draft.widgets, fonts);
+  }, [draft.widgets, fonts]);
+
+  const refreshSdBgs = async () => {
+    try {
+      const res = await api.listBackgrounds();
+      setSdBgs(res.items);
+    } catch {
+      // ignore background listing failures while offline
+    }
+  };
+
+  useEffect(() => {
+    if (connected) {
+      refreshSdBgs();
+    } else {
+      setSdBgs([]);
+    }
+  }, [connected, sdOk]);
+
+  const handleUploadBg = async () => {
+    if (!bgFile) {
+      setBgMsg('Select an image file first');
+      return;
+    }
+    const desiredName = (bgName.trim() || bgFile.name.replace(/\.[^.]+$/, '')).trim();
+    if (!desiredName) {
+      setBgMsg('Enter a background name');
+      return;
+    }
+    setBgBusy(true);
+    setBgMsg('Converting & uploading (~5s)...');
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(new Error('Failed to read image file'));
+        reader.readAsDataURL(bgFile);
+      });
+      const comma = dataUrl.indexOf(',');
+      const data_b64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+      const res = await api.uploadBackground({
+        name: desiredName,
+        fit: bgFit,
+        bg_color: draft.bg_color,
+        data_b64,
+      });
+      await refreshSdBgs();
+      setBgFile(null);
+      setBgName('');
+      onBgChanged();
+      pushDraft({ ...draft, bg: `sd:${res.name}` });
+      setBgMsg(`Uploaded "${res.name}" — click Save to ESP32 to persist`);
+    } catch (err) {
+      setBgMsg(err instanceof Error ? err.message : 'Upload failed');
+    } finally {
+      setBgBusy(false);
+    }
+  };
+
+  const handleDeleteBg = async () => {
+    if (!draft.bg.startsWith('sd:')) return;
+    const name = draft.bg.slice(3);
+    if (!window.confirm(`Delete SD background "${name}"?`)) return;
+    setBgBusy(true);
+    setBgMsg(null);
+    try {
+      await api.deleteBackground(name);
+      await refreshSdBgs();
+      onBgChanged();
+      pushDraft({ ...draft, bg: 'obsidian_gold' });
+      setBgMsg(`Deleted "${name}"`);
+    } catch (err) {
+      setBgMsg(err instanceof Error ? err.message : 'Delete failed');
+    } finally {
+      setBgBusy(false);
+    }
+  };
 
   const canvasScale = Math.max(0.5, Math.min(2, hostWidth / 320));
 
@@ -308,6 +414,7 @@ export function EditorTab({
             downHistory={[]}
             upHistory={[]}
             sparkHistories={sparkHistories}
+            customBgUrl={customBgUrl}
             selectedId={selectedId}
             gridSnap={gridSnap}
             onWidgetPointerDown={onPointerDown}
@@ -326,6 +433,18 @@ export function EditorTab({
               <option value="slate">Slate (Baked Flash)</option>
               <option value="obsidian_gold">Obsidian Gold (Baked Flash)</option>
               <option value="none">Solid Color Only</option>
+              {sdBgs.length > 0 && (
+                <optgroup label="SD Card Backgrounds">
+                  {sdBgs.map((b) => (
+                    <option key={b.name} value={`sd:${b.name}`}>
+                      SD: {b.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {draft.bg.startsWith('sd:') && !sdBgs.some((b) => `sd:${b.name}` === draft.bg) && (
+                <option value={draft.bg}>SD: {draft.bg.slice(3)} (missing)</option>
+              )}
             </select>
           </div>
           <div class="field" style={{ marginBottom: 0 }}>
@@ -336,6 +455,94 @@ export function EditorTab({
               onInput={(e) => pushDraft({ ...draft, bg_color: (e.target as HTMLInputElement).value })}
             />
           </div>
+          {draft.bg.startsWith('sd:') && (
+            <button
+              type="button"
+              class="btn danger"
+              disabled={bgBusy || !sdOk}
+              onClick={handleDeleteBg}
+              style={{ alignSelf: 'flex-end' }}
+            >
+              Delete Selected
+            </button>
+          )}
+        </div>
+
+        <div
+          style={{
+            marginTop: '12px',
+            paddingTop: '12px',
+            borderTop: '1px solid var(--border)',
+          }}
+        >
+          <div class="row" style={{ justifyContent: 'space-between', marginBottom: '8px' }}>
+            <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text)' }}>
+              Custom SD Background ({sdBgs.length}/10)
+            </span>
+            {bgMsg && <span class="pill" style={{ fontSize: '11px' }}>{bgMsg}</span>}
+          </div>
+          {!sdOk ? (
+            <div style={{ fontSize: '12px', color: 'var(--muted)' }}>
+              Insert a FAT32 microSD card into the ESP32 to upload custom backgrounds.
+            </div>
+          ) : (
+            <div class="row" style={{ alignItems: 'flex-end' }}>
+              <div class="field" style={{ marginBottom: 0, flex: '1 1 160px' }}>
+                <label>Image File (PNG/JPG/WebP/BMP/GIF)</label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  disabled={bgBusy}
+                  onChange={(e) => {
+                    const f = (e.target as HTMLInputElement).files?.[0] ?? null;
+                    setBgFile(f);
+                    if (f && !bgName.trim()) {
+                      setBgName(
+                        f.name
+                          .replace(/\.[^.]+$/, '')
+                          .toLowerCase()
+                          .replace(/[^a-z0-9_-]+/g, '_')
+                          .replace(/^[_-]+|[_-]+$/g, '')
+                          .slice(0, 24)
+                      );
+                    }
+                  }}
+                />
+              </div>
+              <div class="field" style={{ marginBottom: 0, width: '130px' }}>
+                <label>Name</label>
+                <input
+                  type="text"
+                  maxLength={24}
+                  placeholder="my_bg"
+                  disabled={bgBusy}
+                  value={bgName}
+                  onInput={(e) => setBgName((e.target as HTMLInputElement).value)}
+                />
+              </div>
+              <div class="field" style={{ marginBottom: 0, width: '125px' }}>
+                <label>Fit</label>
+                <select
+                  disabled={bgBusy}
+                  value={bgFit}
+                  onChange={(e) =>
+                    setBgFit((e.target as HTMLSelectElement).value === 'contain' ? 'contain' : 'cover')
+                  }
+                >
+                  <option value="cover">Cover (Crop)</option>
+                  <option value="contain">Contain (Fit)</option>
+                </select>
+              </div>
+              <button
+                type="button"
+                class="btn primary"
+                disabled={bgBusy || !bgFile}
+                onClick={handleUploadBg}
+              >
+                {bgBusy ? 'Uploading...' : 'Upload to SD'}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -403,9 +610,23 @@ export function EditorTab({
                 <label>Sensor Binding</label>
                 <select
                   value={selected.sensor ?? ''}
-                  onChange={(e) =>
-                    updateWidget(selected.id, { sensor: (e.target as HTMLSelectElement).value || undefined })
-                  }
+                  onChange={(e) => {
+                    const nextSensor = (e.target as HTMLSelectElement).value || undefined;
+                    if (selected.type === 'label' && nextSensor) {
+                      const prevSensor = selected.sensor;
+                      const prevFmt = selected.fmt ?? '{}';
+                      const shouldSuggest =
+                        !prevSensor ||
+                        prevFmt === '{}' ||
+                        prevFmt === suggestFormatForSensor(prevSensor);
+                      updateWidget(selected.id, {
+                        sensor: nextSensor,
+                        ...(shouldSuggest ? { fmt: suggestFormatForSensor(nextSensor) } : {}),
+                      });
+                    } else {
+                      updateWidget(selected.id, { sensor: nextSensor });
+                    }
+                  }}
                 >
                   <option value="">(Static Text)</option>
                   {allKeys.map((k) => (
@@ -426,47 +647,225 @@ export function EditorTab({
               </div>
             )}
 
-            {selected.type === 'label' && selected.sensor && (
-              <div class="field">
-                <label>Format Template ({'{}'} or {'{:.1}'})</label>
-                <input
-                  type="text"
-                  value={selected.fmt ?? '{}'}
-                  onInput={(e) => updateWidget(selected.id, { fmt: (e.target as HTMLInputElement).value })}
-                />
-              </div>
-            )}
+            {selected.type === 'label' && selected.sensor && (() => {
+              const rawFmt = selected.fmt ?? '{}';
+              const parsed = parseFmt(rawFmt);
+              const rawOpen = showRawFmt || !parsed.isStandard;
+              const liveVal = Object.hasOwn(s1Data, selected.sensor)
+                ? s1Data[selected.sensor]
+                : undefined;
+              return (
+                <div class="field" style={{ marginBottom: '12px' }}>
+                  <div class="row" style={{ justifyContent: 'space-between', marginBottom: '2px' }}>
+                    <label style={{ margin: 0 }}>Display Format</label>
+                    <span class="pill mono" style={{ padding: '2px 8px', fontSize: '11px' }}>
+                      Preview: {previewFmt(rawFmt, liveVal)}
+                    </span>
+                  </div>
+                  <div class="field-2col">
+                    <div class="field" style={{ marginBottom: '6px' }}>
+                      <label>Prefix</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Ram: "
+                        value={parsed.isStandard ? parsed.prefix : ''}
+                        onInput={(e) => {
+                          const prefix = (e.target as HTMLInputElement).value;
+                          updateWidget(selected.id, {
+                            fmt: buildFmt(prefix, parsed.decimals, parsed.suffix),
+                          });
+                        }}
+                      />
+                    </div>
+                    <div class="field" style={{ marginBottom: '6px' }}>
+                      <label>Suffix / Unit</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. °C"
+                        value={parsed.isStandard ? parsed.suffix : ''}
+                        onInput={(e) => {
+                          const suffix = (e.target as HTMLInputElement).value;
+                          updateWidget(selected.id, {
+                            fmt: buildFmt(parsed.isStandard ? parsed.prefix : '', parsed.decimals, suffix),
+                          });
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div class="field" style={{ marginBottom: '6px' }}>
+                    <label>Decimals</label>
+                    <select
+                      value={parsed.decimals}
+                      onChange={(e) => {
+                        const dec = Number((e.target as HTMLSelectElement).value) === 1 ? 1 : 0;
+                        updateWidget(selected.id, {
+                          fmt: buildFmt(parsed.isStandard ? parsed.prefix : '', dec, parsed.suffix),
+                        });
+                      }}
+                    >
+                      <option value={0}>Whole number (42)</option>
+                      <option value={1}>1 decimal (42.5)</option>
+                    </select>
+                  </div>
+                  <div class="chip-row">
+                    {UNIT_CHIPS.map((unit) => {
+                      const active = parsed.isStandard && parsed.suffix === unit;
+                      return (
+                        <button
+                          key={unit}
+                          type="button"
+                          class={`chip ${active ? 'active' : ''}`}
+                          onClick={() =>
+                            updateWidget(selected.id, {
+                              fmt: buildFmt(
+                                parsed.isStandard ? parsed.prefix : '',
+                                parsed.decimals,
+                                active ? '' : unit
+                              ),
+                            })
+                          }
+                        >
+                          {unit.trim() || unit}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div class="row" style={{ justifyContent: 'space-between' }}>
+                    <button
+                      type="button"
+                      class="link-btn"
+                      onClick={() => setShowRawFmt((prev) => !prev)}
+                    >
+                      {rawOpen ? 'Hide advanced template' : 'Advanced template'}
+                    </button>
+                  </div>
+                  {rawOpen && (
+                    <input
+                      type="text"
+                      class="mono"
+                      style={{ marginTop: '4px', fontSize: '12px' }}
+                      value={rawFmt}
+                      onInput={(e) =>
+                        updateWidget(selected.id, { fmt: (e.target as HTMLInputElement).value })
+                      }
+                    />
+                  )}
+                </div>
+              );
+            })()}
 
-            {(selected.type === 'label' || selected.type === 'clock') && (
-              <div class="field-2col">
-                <div class="field">
-                  <label>Font Size</label>
-                  <select
-                    value={selected.font ?? 14}
-                    onChange={(e) =>
-                      updateWidget(selected.id, { font: Number((e.target as HTMLSelectElement).value) as FontSize })
-                    }
-                  >
-                    {FONT_SIZES.map((sz) => (
-                      <option key={sz} value={sz}>{sz} px</option>
-                    ))}
-                  </select>
-                </div>
-                <div class="field">
-                  <label>Align</label>
-                  <select
-                    value={selected.align ?? 'left'}
-                    onChange={(e) =>
-                      updateWidget(selected.id, { align: (e.target as HTMLSelectElement).value as TextAlign })
-                    }
-                  >
-                    <option value="left">Left</option>
-                    <option value="center">Center</option>
-                    <option value="right">Right</option>
-                  </select>
-                </div>
-              </div>
-            )}
+            {(selected.type === 'label' || selected.type === 'clock') && (() => {
+              const curSize = selected.font ?? (selected.type === 'clock' ? 36 : 14);
+              const isCustom = customSizeMode || !FONT_SIZES.includes(curSize);
+              const curatedFonts = fonts.filter((f) => f.curated);
+              const otherFonts = fonts.filter((f) => !f.curated);
+              return (
+                <>
+                  <div class="field">
+                    <label>Font Family</label>
+                    <select
+                      value={selected.font_family ?? 'montserrat'}
+                      onChange={(e) => {
+                        const v = (e.target as HTMLSelectElement).value;
+                        updateWidget(selected.id, {
+                          font_family: v === 'montserrat' ? undefined : v,
+                        });
+                      }}
+                    >
+                      <option value="montserrat">Built-in (Montserrat)</option>
+                      {curatedFonts.length > 0 && (
+                        <optgroup label="Popular Windows Fonts">
+                          {curatedFonts.map((f) => (
+                            <option key={f.id} value={f.id}>{f.name}</option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {otherFonts.length > 0 && (
+                        <optgroup label="All Installed Fonts">
+                          {otherFonts.map((f) => (
+                            <option key={f.id} value={f.id}>{f.name}</option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                  </div>
+                  <div class="field-2col">
+                    <div class="field">
+                      <label>Font Size</label>
+                      <select
+                        value={isCustom ? 'custom' : String(curSize)}
+                        onChange={(e) => {
+                          const v = (e.target as HTMLSelectElement).value;
+                          if (v === 'custom') {
+                            setCustomSizeMode(true);
+                          } else {
+                            setCustomSizeMode(false);
+                            updateWidget(selected.id, { font: Number(v) });
+                          }
+                        }}
+                      >
+                        {FONT_SIZES.map((sz) => (
+                          <option key={sz} value={String(sz)}>{sz} px</option>
+                        ))}
+                        <option value="custom">Custom...</option>
+                      </select>
+                      {isCustom && (
+                        <input
+                          type="number"
+                          min={8}
+                          max={64}
+                          value={curSize}
+                          placeholder="8–64"
+                          onInput={(e) =>
+                            parseNumInput((e.target as HTMLInputElement).value, (n) =>
+                              updateWidget(selected.id, { font: clamp(Math.round(n), 8, 64) })
+                            )
+                          }
+                        />
+                      )}
+                    </div>
+                    <div class="field">
+                      <label>Align &amp; Style</label>
+                      <div class="row" style={{ gap: '6px', flexWrap: 'nowrap' }}>
+                        <select
+                          style={{ flex: '1 1 auto' }}
+                          value={selected.align ?? 'left'}
+                          onChange={(e) =>
+                            updateWidget(selected.id, { align: (e.target as HTMLSelectElement).value as TextAlign })
+                          }
+                        >
+                          <option value="left">Left</option>
+                          <option value="center">Center</option>
+                          <option value="right">Right</option>
+                        </select>
+                        <button
+                          type="button"
+                          title="Bold"
+                          class={`btn ${selected.bold ? 'primary' : ''}`}
+                          style={{ padding: '6px 9px', fontWeight: 800 }}
+                          onClick={() =>
+                            updateWidget(selected.id, { bold: !selected.bold })
+                          }
+                        >
+                          B
+                        </button>
+                        <button
+                          type="button"
+                          title="Italic"
+                          class={`btn ${selected.italic ? 'primary' : ''}`}
+                          style={{ padding: '6px 10px', fontStyle: 'italic' }}
+                          onClick={() =>
+                            updateWidget(selected.id, { italic: !selected.italic })
+                          }
+                        >
+                          I
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
 
             <div class="field-2col">
               <div class="field">

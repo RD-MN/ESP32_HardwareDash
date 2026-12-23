@@ -36,6 +36,14 @@ public:
     int read_chunk(const char* filename, uint32_t offset, uint8_t* out_buf, size_t max_len);
     bool wipe_card(uint32_t unix_ts, const char*& err_out);
 
+    bool list_backgrounds(JsonArray out);
+    bool bg_exists(const char* name) const;
+    bool begin_bg_write(const char* name, uint32_t expected_size, const char*& err_out);
+    bool write_bg_chunk(uint32_t offset, const uint8_t* data, size_t len, const char*& err_out);
+    bool finish_bg_write(const char*& err_out);
+    void abort_bg_write();
+    bool delete_bg(const char* name, const char*& err_out);
+
 private:
     bool sd_ok_ = false;
     uint32_t min_idx_ = 1;
@@ -45,6 +53,9 @@ private:
     uint32_t active_size_ = 0;
     uint32_t last_flush_ms_ = 0;
     uint8_t flush_fail_count_ = 0;
+    char bg_tx_name_[28]{};
+    uint32_t bg_tx_written_ = 0;
+    uint32_t bg_tx_expected_ = 0;
 
     char ram_buf_[4096]{};
     size_t ram_len_ = 0;

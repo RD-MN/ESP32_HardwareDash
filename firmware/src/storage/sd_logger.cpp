@@ -8,12 +8,30 @@
 
 namespace {
 SPIClass g_sd_spi(VSPI);
+File g_bg_tx_file;
 constexpr const char* LOG_ROOT = "/logs";
 constexpr const char* TELEM_DIR = "/logs/telemetry";
 constexpr const char* EVENTS_PATH = "/logs/events.log";
 constexpr const char* EVENTS_PREV_PATH = "/logs/events.prev.log";
+constexpr const char* BG_DIR = "/bg";
+constexpr const char* BG_TMP_PATH = "/bg/_upload.tmp";
+constexpr uint8_t MAX_SD_BGS = 10;
+constexpr uint32_t BG_BIN_SIZE = 153612U;
 constexpr const char* CSV_HEADER =
     "unix_ts,cpu_pct,cpu_temp,cpu_w,gpu_pct,gpu_temp,gpu_w,fps,ram_mb,vram_mb,net_down_bps,net_up_bps\n";
+
+bool strip_bin_ext_safe(const char* raw_name, char* out, size_t out_len) {
+    if (!raw_name || out_len == 0) return false;
+    const char* base = strrchr(raw_name, '/');
+    base = base ? base + 1 : raw_name;
+    size_t len = strlen(base);
+    if (len <= 4 || strcmp(base + len - 4, ".bin") != 0) return false;
+    size_t stem_len = len - 4;
+    if (stem_len >= out_len) return false;
+    memcpy(out, base, stem_len);
+    out[stem_len] = '\0';
+    return is_safe_asset_name(out);
+}
 
 void chunk_path(uint32_t idx, char* out, size_t len) {
     snprintf(out, len, "%s/log_%06lu.csv", TELEM_DIR, static_cast<unsigned long>(idx));
@@ -370,6 +388,7 @@ bool SdRingLogger::wipe_card(uint32_t unix_ts, const char*& err_out) {
     }
 
     ram_len_ = 0;
+    abort_bg_write();
     if (!wipe_dir_recursive("/", 0)) {
         err_out = "wipe_dir_failed";
         return false;
@@ -392,6 +411,184 @@ bool SdRingLogger::wipe_card(uint32_t unix_ts, const char*& err_out) {
 
     ensure_active_chunk();
     log_event("INFO", "sd_wiped", unix_ts);
+    err_out = nullptr;
+    return true;
+}
+
+bool SdRingLogger::list_backgrounds(JsonArray out) {
+    if (!sd_ok_) return false;
+    File dir = SD.open(BG_DIR);
+    if (!dir || !dir.isDirectory()) {
+        if (dir) dir.close();
+        return true;
+    }
+
+    uint8_t count = 0;
+    File entry = dir.openNextFile();
+    while (entry && count < MAX_SD_BGS) {
+        if (!entry.isDirectory() && entry.size() == BG_BIN_SIZE) {
+            char stem[28];
+            if (strip_bin_ext_safe(entry.name(), stem, sizeof(stem))) {
+                out.add(stem);
+                count++;
+            }
+        }
+        entry.close();
+        entry = dir.openNextFile();
+    }
+    if (entry) entry.close();
+    dir.close();
+    return true;
+}
+
+bool SdRingLogger::bg_exists(const char* name) const {
+    if (!sd_ok_ || !is_safe_asset_name(name)) return false;
+    char path[48];
+    snprintf(path, sizeof(path), "%s/%s.bin", BG_DIR, name);
+    return SD.exists(path);
+}
+
+void SdRingLogger::abort_bg_write() {
+    if (g_bg_tx_file) {
+        g_bg_tx_file.close();
+    }
+    if (sd_ok_ && SD.exists(BG_TMP_PATH)) {
+        SD.remove(BG_TMP_PATH);
+    }
+    bg_tx_name_[0] = '\0';
+    bg_tx_written_ = 0;
+    bg_tx_expected_ = 0;
+}
+
+bool SdRingLogger::begin_bg_write(const char* name, uint32_t expected_size, const char*& err_out) {
+    abort_bg_write();
+    if (!sd_ok_) {
+        err_out = "sd_not_mounted";
+        return false;
+    }
+    if (!is_safe_asset_name(name)) {
+        err_out = "bad_name";
+        return false;
+    }
+    if (expected_size != BG_BIN_SIZE) {
+        err_out = "bad_size";
+        return false;
+    }
+    if (!SD.exists(BG_DIR) && !SD.mkdir(BG_DIR)) {
+        err_out = "mkdir_bg_failed";
+        return false;
+    }
+
+    char target[48];
+    snprintf(target, sizeof(target), "%s/%s.bin", BG_DIR, name);
+    if (!SD.exists(target)) {
+        uint8_t existing = 0;
+        File dir = SD.open(BG_DIR);
+        if (dir && dir.isDirectory()) {
+            File entry = dir.openNextFile();
+            while (entry) {
+                if (!entry.isDirectory() && entry.size() == BG_BIN_SIZE) {
+                    char stem[28];
+                    if (strip_bin_ext_safe(entry.name(), stem, sizeof(stem))) {
+                        existing++;
+                    }
+                }
+                entry.close();
+                entry = dir.openNextFile();
+            }
+            dir.close();
+        } else if (dir) {
+            dir.close();
+        }
+        if (existing >= MAX_SD_BGS) {
+            err_out = "bg_limit_reached";
+            return false;
+        }
+    }
+
+    g_bg_tx_file = SD.open(BG_TMP_PATH, FILE_WRITE);
+    if (!g_bg_tx_file) {
+        err_out = "open_tmp_failed";
+        return false;
+    }
+    strlcpy(bg_tx_name_, name, sizeof(bg_tx_name_));
+    bg_tx_written_ = 0;
+    bg_tx_expected_ = expected_size;
+    err_out = nullptr;
+    return true;
+}
+
+bool SdRingLogger::write_bg_chunk(uint32_t offset, const uint8_t* data, size_t len, const char*& err_out) {
+    if (!g_bg_tx_file || !bg_tx_name_[0]) {
+        err_out = "no_active_upload";
+        return false;
+    }
+    if (offset != bg_tx_written_) {
+        err_out = "bad_offset";
+        return false;
+    }
+    if (len == 0 || bg_tx_written_ + len > bg_tx_expected_) {
+        err_out = "overflow";
+        return false;
+    }
+    size_t wrote = g_bg_tx_file.write(data, len);
+    if (wrote != len) {
+        abort_bg_write();
+        err_out = "write_failed";
+        return false;
+    }
+    bg_tx_written_ += static_cast<uint32_t>(wrote);
+    err_out = nullptr;
+    return true;
+}
+
+bool SdRingLogger::finish_bg_write(const char*& err_out) {
+    if (!g_bg_tx_file || !bg_tx_name_[0]) {
+        err_out = "no_active_upload";
+        return false;
+    }
+    g_bg_tx_file.flush();
+    g_bg_tx_file.close();
+    if (bg_tx_written_ != bg_tx_expected_) {
+        abort_bg_write();
+        err_out = "size_mismatch";
+        return false;
+    }
+
+    char target[48];
+    snprintf(target, sizeof(target), "%s/%s.bin", BG_DIR, bg_tx_name_);
+    if (SD.exists(target) && !SD.remove(target)) {
+        abort_bg_write();
+        err_out = "replace_failed";
+        return false;
+    }
+    if (!SD.rename(BG_TMP_PATH, target)) {
+        abort_bg_write();
+        err_out = "rename_failed";
+        return false;
+    }
+    bg_tx_name_[0] = '\0';
+    bg_tx_written_ = 0;
+    bg_tx_expected_ = 0;
+    err_out = nullptr;
+    return true;
+}
+
+bool SdRingLogger::delete_bg(const char* name, const char*& err_out) {
+    if (!sd_ok_) {
+        err_out = "sd_not_mounted";
+        return false;
+    }
+    if (!is_safe_asset_name(name)) {
+        err_out = "bad_name";
+        return false;
+    }
+    char target[48];
+    snprintf(target, sizeof(target), "%s/%s.bin", BG_DIR, name);
+    if (SD.exists(target) && !SD.remove(target)) {
+        err_out = "remove_failed";
+        return false;
+    }
     err_out = nullptr;
     return true;
 }
