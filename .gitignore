@@ -24,7 +24,7 @@ config.json
 
 # Local AI & scratch notes
 .ai/
-
+.agents/
 
 # OS & Logs
 Thumbs.db

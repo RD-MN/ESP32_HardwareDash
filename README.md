@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust Host](https://img.shields.io/badge/Host-Rust_2021-orange.svg)](host/Cargo.toml)
 [![PlatformIO](https://img.shields.io/badge/Firmware-PlatformIO-f5822a.svg)](firmware/platformio.ini)
-[![LVGL](https://img.shields.io/badge/LVGL-v9.2%2B-green.svg)](firmware/platformio.ini)
+[![LVGL](https://img.shields.io/badge/LVGL-v9.6%2B-green.svg)](firmware/platformio.ini)
 [![Windows x64](https://img.shields.io/badge/Platform-Windows_x64-0078d6.svg)](installer/InstallerScript.iss)
 
 **Language:** English | [Español](README_es.md)
@@ -39,18 +39,18 @@
 1. **Prototype:** Started as a small Python script polling LibreHardwareMonitor's local web server and forwarding plain-text values over serial.
 2. **v1.0 (Legacy):** Evolved with AI assistance into a Windows PyInstaller tray app loading `LibreHardwareMonitorLib.dll`, paired with a Tkinter slot configurator and a static SquareLine Studio LVGL 8 interface.
 3. **v2.0 (Ground-Up Rewrite):** Rebuilt from scratch to lower host resource overhead and allow live layout customization:
-   - **Host:** Native Rust tray daemon (`esp32-hwm-host.exe`) paired with a headless `.NET 10` sidecar (`lhm-bridge`) reading LibreHardwareMonitor hardware nodes over stdin/stdout NDJSON.
-   - **Firmware:** PlatformIO C++ codebase using pure LVGL 9 (no SquareLine Studio), custom 3-screen swipe UI, baked RGB565 background presets, and circular microSD logging.
-   - **Web UI:** Single-binary embedded Preact dashboard served over HTTP/WebSocket on port `8787` for live mirroring, sensor exploration, visual Screen 1 editing, and SD log inspection.
+   - **Host:** Native Rust tray daemon (`esp32-hwm-host.exe`, single-instance guarded) paired with a headless `.NET 10` sidecar (`lhm-bridge`) reading LibreHardwareMonitor hardware nodes and SMBus-safe Win32 physical RAM over stdin/stdout NDJSON.
+   - **Firmware:** PlatformIO C++ codebase using pure LVGL 9 (no SquareLine Studio), 3 touch screens, baked RGB565 presets + custom SD wallpapers, dynamic LittleFS `.bin` fonts, and circular microSD logging.
+   - **Web UI:** Single-binary embedded Preact dashboard served over HTTP/WebSocket on port `8787` for live mirroring, sensor exploration, visual Screen 1 editing, and non-blocking SD log inspection.
 
 ---
 
 ## Key Features & Architecture
 
 - **3 Touch-Navigable ESP32 Screens:** Editable dashboard (`Screen 1`), pinned sensor list (`Screen 2`, up to 24 rows), and Task Manager-style download/upload network graph (`Screen 3`).
-- **Frameless NDJSON + CRC-8/MAXIM Serial Protocol:** Runs at `460800` baud by default (`115200` supported) with automatic CH340/CP210x/FTDI detection and `hello`/`hello_ack` board verification.
-- **Live Screen 1 Visual Editor:** Drag, resize, grid-snap, bind sensors, configure color thresholds, and choose baked flash backgrounds (`Slate`, `Obsidian Gold`, or solid hex colors) up to 24 widgets, persisted to LittleFS (`/layout.json`) on the ESP32.
-- **2 GB microSD Circular ("Bucle") Logging:** Writes 4 MB CSV telemetry chunks capped at `1800 MB` and rotating `1 MB` event logs, deleting oldest chunks automatically without blocking if no card is inserted.
+- **Frameless NDJSON + CRC-8/MAXIM Serial Protocol:** Runs at `460800` baud by default (`115200` supported) with automatic CH340/CP210x/FTDI detection, `hello`/`hello_ack` board verification, and ACK-gated asset transfers.
+- **Live Screen 1 Visual Editor:** Drag, resize, grid-snap, bind sensors with an intuitive **Display Format** builder (Prefix, Decimals, Suffix + quick unit chips + live preview), pick custom font sizes (`8–64 px`), **Bold** / *Italic* styles, and installed Windows fonts (rasterized to LVGL `.bin` fonts in LittleFS `/fonts/`), configure color thresholds, and apply baked flash (`Slate`, `Obsidian Gold`), solid hex, or up to `10` uploaded SD-card backgrounds (`/bg/*.bin`) up to 24 widgets, persisted to LittleFS (`/layout.json`).
+- **2 GB microSD Circular ("Bucle") Logging & Streaming Viewer:** Writes 4 MB CSV telemetry chunks capped at `1800 MB` and rotating `1 MB` event logs, deleting oldest chunks automatically without blocking if no card is inserted. `Log Viewer` loads the latest `64 KB` tail cleanly while live ESP32 serial updates continue uninterrupted.
 - **Strict Serial-Driven Backlight & Sleep:** Dims LEDC PWM and puts the ILI9341 panel to sleep (`DISPOFF`/`SLPIN`) after serial silence so a dark display acts as a visual warning that host telemetry stopped.
 
 ```mermaid
@@ -101,8 +101,8 @@ On startup, the Rust host scans serial ports (prioritizing `CH340`, `CP210x`, `F
 
 ### 2. Windows Host
 
-- **Option A — Installer (`ESP32_Hardware_Monitor_v2_Setup.exe`, Recommended):**
-  Includes `esp32-hwm-host.exe` and a self-contained `.NET 10` `lhm-bridge` runtime (no separate `.NET` install required). Requests UAC elevation for PawnIO/sensor access, optionally launches elevated post-install, and cleanly removes the `ESP32HWM_V2_AutoStart` scheduled task on uninstall.
+- **Option A — Installer & In-Place Updater (`ESP32_Hardware_Monitor_v2_Setup.exe`, Recommended):**
+  Includes `esp32-hwm-host.exe` and a self-contained `.NET 10` `lhm-bridge` runtime (no separate `.NET` install required). Requests UAC elevation for PawnIO/sensor access, auto-detects existing installs across any custom drive/folder (via registry, running process, or scheduled task) to update or repair in place while preserving `config.json`, closes and relaunches a running tray instance automatically, optionally launches elevated post-install, and removes the `ESP32HWM_V2_AutoStart` scheduled task on uninstall.
 - **Option B — Portable (`ESP32_Hardware_Monitor_v2_Portable_win-x64.zip`):**
   Extract anywhere and run `esp32-hwm-host.exe` as Administrator. Create an empty/valid `config.json` next to `esp32-hwm-host.exe` to store configuration in portable mode; otherwise configuration is saved in `%APPDATA%\ESP32HardwareMonitor\config.json`.
 - **Option C — Build from Source:**
@@ -135,9 +135,9 @@ Web UI tabs:
 
 1. **Display Mirror:** 1× / 2× / 3× live preview of Screens 1–3 synchronized bidirectionally with the physical screen (`scr` commands), plus firmware, COM port, layout version, and SD usage status.
 2. **All Sensors:** Live hardware tree from LibreHardwareMonitor ordered with **CPU** and **GPU** first, search filter, `Copy Key` for Screen 1 bindings, and `Pin S2` to manage Screen 2 rows.
-3. **Screen 1 Editor:** Visual canvas with grid snap (`1/4/8 px`), widget palette (`label`, `arc`, `bar`, `sparkline`, `clock`, `panel`, max 24 widgets), live preview over serial (`150 ms` debounce), baked flash backgrounds (`Slate` or `Obsidian Gold`) or custom hex fill, `Reset Default`, and `Save to ESP32` (persists to host config and ESP32 LittleFS).
-4. **Log Viewer:** Switch between `Telemetry` (`log_*.csv`) and `Events` (`events.log` / `events.prev.log`), parse timestamps/metrics into formatted tables, and poll every **5 seconds** automatically while active.
-5. **Settings & SD Logs:** Configure COM port, baud rate (`460800` / `115200`), poll interval, Screen 3 network adapter/unit, backlight dim/off timeouts and brightness, SD log interval, `Allow LAN` (`0.0.0.0:8787`, restart required; requires a 4–8 digit `LAN PIN`), `Run on Startup`, CSV log download, and `Wipe SD Card`.
+3. **Screen 1 Editor:** Visual canvas with grid snap (`1/4/8 px`), widget palette (`label`, `arc`, `bar`, `sparkline`, `clock`, `panel`, max 24 widgets), intuitive **Display Format** builder (Prefix, Decimals, Suffix, unit chips, live preview, collapsible raw template), custom font sizes (`8–64 px`), Windows font catalog + **B** / *I* styles synced to LittleFS (`/fonts/`, up to `160 KB` per font), live preview over serial (`150 ms` debounce), baked flash backgrounds (`Slate` or `Obsidian Gold`), hex color fill, up to `10` custom uploaded SD-card backgrounds (`Cover` / `Contain`), `Reset Default`, and `Save to ESP32`.
+4. **Log Viewer:** Switch between `Telemetry` (`log_*.csv`) and `Events` (`events.log` / `events.prev.log`), loads the latest `64 KB` tail cleanly (with an on-demand **Load Full File** button when truncated), parses timestamps/metrics into formatted tables, and refreshes incremental `5 s` deltas automatically while live ESP32 serial updates keep running.
+5. **Settings & SD Logs:** Configure COM port (preserving disconnected pinned ports as `(offline)`), baud rate (`460800` / `115200`), poll interval, Screen 3 network adapter/unit, backlight dim/off timeouts and brightness, SD log interval, `Allow LAN` (`0.0.0.0:8787`, restart required; requires a 4–8 digit `LAN PIN` with 5-attempt lockout), `Run on Startup` (Task Scheduler COM with `5s` logon delay & path reconciliation), full CSV/log download, and `Wipe SD Card`.
 
 ### SD Card Circular Logging
 
@@ -145,6 +145,7 @@ Web UI tabs:
 - Telemetry appends every `sd_sec` (`5s` default) to `/logs/telemetry/log_000001.csv` using a 4 KB write buffer flushed every `3584` bytes or `10s`.
 - Files rotate at `4 MB`; once total telemetry exceeds `1800 MB`, the oldest `log_*.csv` chunks are automatically unlinked before creating new ones.
 - Lifecycle/error events write to `/logs/events.log` (rotating at `1 MB` to `/logs/events.prev.log`).
+- Custom SD wallpapers live in `/bg/*.bin` (`320×240` RGB565), outside `/logs/`, so telemetry rotation never overwrites them; **Wipe SD Card** deletes all files (including `/bg/`), clears cached previews, and resets any active SD wallpaper back to `Obsidian Gold`.
 - If no SD card is inserted or mounting fails, telemetry and UI continue normally with zero blocking.
 
 ---
@@ -166,6 +167,6 @@ Web UI tabs:
 > **Hobby Project Notice:** Built and maintained as a personal open-source hobby project with AI-assisted development and hardware testing on a physical `ESP32-2432S028R`. Provided as-is without warranty—review and test before relying on thermal alarms or automated workflows.
 
 - **Contributing:** See [`CONTRIBUTING.md`](CONTRIBUTING.md) for prerequisites, build commands, and PR guidelines.
-- **Changelog:** See [`CHANGELOG.md`](CHANGELOG.md) for release notes across `v2.0.0` and `v1.0.0`.
+- **Changelog:** See [`CHANGELOG.md`](CHANGELOG.md) for release notes across `v2.0.6` through `v1.0.0`.
 - **Project License:** [`MIT License`](LICENSE) © 2026 RD-MN.
 - **Third-Party Notices:** See [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) (`LibreHardwareMonitorLib` MPL-2.0, `LVGL` MIT, `arduino-esp32` LGPL-2.1, `TFT_eSPI`, `ArduinoJson`, Rust/Preact crates).
