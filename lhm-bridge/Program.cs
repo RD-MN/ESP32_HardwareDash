@@ -117,7 +117,7 @@ internal static class Program
         _ => ""
     };
 
-    private static BridgeResponse PollComputer(Computer computer, bool includeTree, HashSet<string>? extraHwTypes)
+    private static BridgeResponse PollComputer(Computer computer, bool pollAllHw, bool includeTree, HashSet<string>? extraHwTypes)
     {
         var resp = new BridgeResponse();
         if (includeTree) resp.Tree = new List<HardwareNode>();
@@ -134,7 +134,7 @@ internal static class Program
                 || hwType == HardwareType.GpuIntel
                 || hwType == HardwareType.Network;
 
-            if (!includeTree && !isCore && (extraHwTypes == null || !extraHwTypes.Contains(hwType.ToString())))
+            if (!pollAllHw && !isCore && (extraHwTypes == null || !extraHwTypes.Contains(hwType.ToString())))
             {
                 continue;
             }
@@ -422,8 +422,9 @@ internal static class Program
                 if (line.Equals("quit", StringComparison.OrdinalIgnoreCase)) break;
 
                 bool includeTree = line.Equals("all", StringComparison.OrdinalIgnoreCase);
+                bool pollAllHw = includeTree || line.Equals("values", StringComparison.OrdinalIgnoreCase);
                 HashSet<string>? extra = null;
-                if (!includeTree && line.StartsWith("fast", StringComparison.OrdinalIgnoreCase))
+                if (!pollAllHw && line.StartsWith("fast", StringComparison.OrdinalIgnoreCase))
                 {
                     extra = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     int sp = line.IndexOf(' ');
@@ -439,7 +440,7 @@ internal static class Program
                 BridgeResponse resp;
                 try
                 {
-                    resp = PollComputer(computer, includeTree, extra);
+                    resp = PollComputer(computer, pollAllHw, includeTree, extra);
                 }
                 catch (Exception ex)
                 {

@@ -59,10 +59,17 @@ pub struct SensorSnapshot {
     pub tree: Vec<HardwareNode>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PollMode {
+    Fast,
+    AllValues,
+    FullTree,
+}
+
 pub trait SensorProvider: Send {
     fn poll<'a>(
         &'a mut self,
-        full_tree: bool,
+        mode: PollMode,
         extra_hw: &'a [String],
     ) -> Pin<Box<dyn Future<Output = Result<SensorSnapshot, String>> + Send + 'a>>;
 }

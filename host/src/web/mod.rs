@@ -3,7 +3,7 @@ use crate::config::{save_config, AppConfig};
 use crate::protocol::{
     default_v1_layout, validate_layout, CfgSetMsg, Layout, Screen3Data,
 };
-use crate::sensor::{HardwareNode, SensorSnapshot};
+use crate::sensor::HardwareNode;
 use crate::serial::{list_available_ports, DeviceStatus, PortInfo, SerialCommand};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
@@ -44,10 +44,7 @@ pub struct AppState {
     pub config: Arc<RwLock<AppConfig>>,
     pub config_write_lock: tokio::sync::Mutex<()>,
     pub fonts: Arc<crate::assets::fonts::FontCatalog>,
-    pub snapshot: RwLock<SensorSnapshot>,
-    pub latest_s1: RwLock<HashMap<String, serde_json::Value>>,
-    pub latest_s2: RwLock<Vec<[String; 2]>>,
-    pub latest_s3: RwLock<Screen3Data>,
+    pub sensor_tree: RwLock<Vec<HardwareNode>>,
     pub nics_available: RwLock<Vec<String>>,
     pub device_status: Arc<RwLock<DeviceStatus>>,
     pub serial_tx: mpsc::Sender<SerialCommand>,
@@ -515,7 +512,7 @@ async fn post_screen(
 }
 
 async fn get_sensors(State(state): State<Arc<AppState>>) -> Json<Vec<HardwareNode>> {
-    Json(state.snapshot.read().await.tree.clone())
+    Json(state.sensor_tree.read().await.clone())
 }
 
 async fn get_sd_logs(
@@ -847,7 +844,7 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<AppState>) {
     let mut sd_rx = state.shutdown_tx.subscribe();
     let mut sub_all = false;
 
-    // Send initial status + telemetry snapshot immediately
+    // Send initial device status immediately
     let init_status = WsEvent::Status(state.device_status.read().await.clone());
     if let Ok(txt) = serde_json::to_string(&init_status) {
         let _ = socket.send(Message::Text(txt.into())).await;
@@ -938,17 +935,7 @@ mod tests {
             config: Arc::new(RwLock::new(cfg)),
             config_write_lock: tokio::sync::Mutex::new(()),
             fonts: Arc::new(crate::assets::fonts::FontCatalog::empty()),
-            snapshot: RwLock::new(SensorSnapshot::default()),
-            latest_s1: RwLock::new(HashMap::new()),
-            latest_s2: RwLock::new(Vec::new()),
-            latest_s3: RwLock::new(Screen3Data {
-                nic: "NIC".into(),
-                down: 0,
-                up: 0,
-                down_pk: 0,
-                up_pk: 0,
-                unit: "Mbps".into(),
-            }),
+            sensor_tree: RwLock::new(Vec::new()),
             nics_available: RwLock::new(Vec::new()),
             device_status: Arc::new(RwLock::new(DeviceStatus::default())),
             serial_tx,
@@ -1177,17 +1164,7 @@ mod tests {
             config: Arc::new(RwLock::new(cfg)),
             config_write_lock: tokio::sync::Mutex::new(()),
             fonts: Arc::new(crate::assets::fonts::FontCatalog::empty()),
-            snapshot: RwLock::new(SensorSnapshot::default()),
-            latest_s1: RwLock::new(HashMap::new()),
-            latest_s2: RwLock::new(Vec::new()),
-            latest_s3: RwLock::new(Screen3Data {
-                nic: "NIC".into(),
-                down: 0,
-                up: 0,
-                down_pk: 0,
-                up_pk: 0,
-                unit: "Mbps".into(),
-            }),
+            sensor_tree: RwLock::new(Vec::new()),
             nics_available: RwLock::new(Vec::new()),
             device_status: Arc::new(RwLock::new(DeviceStatus::default())),
             serial_tx,

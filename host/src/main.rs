@@ -9,11 +9,11 @@ mod tray;
 mod web;
 
 use crate::config::{load_config, resolve_config_path, AppConfig};
-use crate::protocol::{Screen3Data, TickMsg};
+use crate::protocol::TickMsg;
 use crate::sensor::lhm_sidecar::LhmSidecarProvider;
 use crate::sensor::network::NetworkTracker;
 use crate::sensor::rtss::read_rtss_fps;
-use crate::sensor::{SensorProvider, SensorSnapshot};
+use crate::sensor::{PollMode, SensorProvider, SensorSnapshot};
 use crate::serial::{spawn_serial_worker, DeviceStatus, SerialCommand};
 use crate::web::{build_router, AppState, WsEvent};
 use chrono::Local;
@@ -74,7 +74,7 @@ fn build_s2_payload(cfg: &AppConfig, snap: &SensorSnapshot) -> Vec<[String; 2]> 
 }
 
 fn required_extra_hw(cfg: &AppConfig) -> Vec<String> {
-    let mut extra = vec!["Memory".to_string(), "Motherboard".to_string()];
+    let mut extra = vec!["Motherboard".to_string()];
     let uses_storage = cfg.pinned_sensors.iter().any(|p| {
         p.key.contains("nvme")
             || p.key.contains("ssd")
@@ -136,17 +136,7 @@ fn main() {
         config: shared_cfg.clone(),
         config_write_lock: tokio::sync::Mutex::new(()),
         fonts: font_catalog.clone(),
-        snapshot: RwLock::new(SensorSnapshot::default()),
-        latest_s1: RwLock::new(HashMap::new()),
-        latest_s2: RwLock::new(Vec::new()),
-        latest_s3: RwLock::new(Screen3Data {
-            nic: "NIC".into(),
-            down: 0,
-            up: 0,
-            down_pk: 0,
-            up_pk: 0,
-            unit: "Mbps".into(),
-        }),
+        sensor_tree: RwLock::new(Vec::new()),
         nics_available: RwLock::new(Vec::new()),
         device_status: shared_status.clone(),
         serial_tx: serial_tx.clone(),
@@ -193,13 +183,21 @@ fn main() {
                     let mut provider = LhmSidecarProvider::new();
                     let mut net_tracker = NetworkTracker::default();
                     while !sd_poll.load(Ordering::Relaxed) {
-                        let cfg_snap = st.config.read().await.clone();
+                        let (poll_ms, extra_hw) = {
+                            let cfg = st.config.read().await;
+                            (cfg.poll_ms, required_extra_hw(&cfg))
+                        };
                         let active_scr = st.device_status.read().await.active_screen;
                         let ws_subs = st.all_sensors_subs.load(Ordering::Relaxed);
-                        let need_full_tree = ws_subs > 0 || active_scr == 1;
-                        let extra_hw = required_extra_hw(&cfg_snap);
+                        let poll_mode = if ws_subs > 0 {
+                            PollMode::FullTree
+                        } else if active_scr == 1 {
+                            PollMode::AllValues
+                        } else {
+                            PollMode::Fast
+                        };
 
-                        match provider.poll(need_full_tree, &extra_hw).await {
+                        match provider.poll(poll_mode, &extra_hw).await {
                             Ok(mut snap) => {
                                 if snap.derived.fps == 0 {
                                     if let Some(rtss_fps) = read_rtss_fps() {
@@ -208,11 +206,16 @@ fn main() {
                                     }
                                 }
 
-                                let s1 = build_s1_payload(&cfg_snap, &snap);
-                                let s2 = build_s2_payload(&cfg_snap, &snap);
-                                let s3 = net_tracker.select(&snap.nics, &cfg_snap.nic_mode, &cfg_snap.net_unit);
+                                let (s1, s2, s3) = {
+                                    let cfg = st.config.read().await;
+                                    (
+                                        build_s1_payload(&cfg, &snap),
+                                        build_s2_payload(&cfg, &snap),
+                                        net_tracker.select(&snap.nics, &cfg.nic_mode, &cfg.net_unit),
+                                    )
+                                };
                                 let nic_names = NetworkTracker::physical_nic_names(&snap.nics);
-                                let sd_row = vec![
+                                let sd_row = [
                                     serde_json::json!(snap.derived.cpu_percent),
                                     serde_json::json!(snap.derived.cpu_temp),
                                     serde_json::json!(snap.derived.cpu_watt),
@@ -236,40 +239,38 @@ fn main() {
                                     t: "tick",
                                     ts,
                                     tz,
-                                    s1: s1.clone(),
-                                    s2: if active_scr == 1 { s2.clone() } else { Vec::new() },
-                                    s3: s3.clone(),
+                                    s1: &s1,
+                                    s2: if active_scr == 1 { &s2 } else { &[] },
+                                    s3: &s3,
                                     sd: sd_row,
                                 };
                                 if let Ok(line) = serde_json::to_string(&tick) {
                                     let _ = st.serial_tx.try_send(SerialCommand::SendTick(line));
                                 }
 
-                                let _ = st.ws_tx.send(WsEvent::Telemetry {
-                                    values: snap.values.clone(),
-                                    s1: s1.clone(),
-                                    s2: s2.clone(),
-                                    s3: s3.clone(),
-                                    scr: active_scr,
-                                });
-
-                                *st.nics_available.write().await = nic_names;
-                                *st.latest_s1.write().await = s1;
-                                *st.latest_s2.write().await = s2;
-                                *st.latest_s3.write().await = s3;
-                                if !snap.tree.is_empty() {
-                                    st.snapshot.write().await.tree = snap.tree.clone();
+                                if st.ws_tx.receiver_count() > 0 {
+                                    let _ = st.ws_tx.send(WsEvent::Telemetry {
+                                        values: snap.values,
+                                        s1,
+                                        s2,
+                                        s3,
+                                        scr: active_scr,
+                                    });
                                 }
-                                st.snapshot.write().await.derived = snap.derived;
-                                st.snapshot.write().await.values = snap.values;
-                                st.snapshot.write().await.nics = snap.nics;
+
+                                if *st.nics_available.read().await != nic_names {
+                                    *st.nics_available.write().await = nic_names;
+                                }
+                                if !snap.tree.is_empty() {
+                                    *st.sensor_tree.write().await = snap.tree;
+                                }
                             }
                             Err(e) => {
                                 warn!("sensor poll error: {e}");
                             }
                         }
 
-                        tokio::time::sleep(Duration::from_millis(cfg_snap.poll_ms.max(250))).await;
+                        tokio::time::sleep(Duration::from_millis(poll_ms.max(250))).await;
                     }
                 });
             }

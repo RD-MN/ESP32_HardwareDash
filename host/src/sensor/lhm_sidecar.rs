@@ -1,4 +1,4 @@
-use super::{SensorProvider, SensorSnapshot};
+use super::{PollMode, SensorProvider, SensorSnapshot};
 use serde::Deserialize;
 use std::future::Future;
 use std::path::PathBuf;
@@ -105,18 +105,17 @@ impl Drop for LhmSidecarProvider {
 impl SensorProvider for LhmSidecarProvider {
     fn poll<'a>(
         &'a mut self,
-        full_tree: bool,
+        mode: PollMode,
         extra_hw: &'a [String],
     ) -> Pin<Box<dyn Future<Output = Result<SensorSnapshot, String>> + Send + 'a>> {
         Box::pin(async move {
             self.ensure_spawned()?;
 
-            let cmd_line = if full_tree {
-                "all\n".to_string()
-            } else if extra_hw.is_empty() {
-                "fast\n".to_string()
-            } else {
-                format!("fast {}\n", extra_hw.join(","))
+            let cmd_line = match mode {
+                PollMode::FullTree => "all\n".to_string(),
+                PollMode::AllValues => "values\n".to_string(),
+                PollMode::Fast if extra_hw.is_empty() => "fast\n".to_string(),
+                PollMode::Fast => format!("fast {}\n", extra_hw.join(",")),
             };
 
             let res: Result<SensorSnapshot, String> =
