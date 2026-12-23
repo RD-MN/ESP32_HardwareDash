@@ -1,6 +1,7 @@
 # ESP32_HardwareDash
 
 [![Licencia: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/RD-MN/ESP32_HardwareDash/actions/workflows/ci.yml/badge.svg)](https://github.com/RD-MN/ESP32_HardwareDash/actions/workflows/ci.yml)
 [![Host Rust](https://img.shields.io/badge/Host-Rust_2021-orange.svg)](host/Cargo.toml)
 [![PlatformIO](https://img.shields.io/badge/Firmware-PlatformIO-f5822a.svg)](firmware/platformio.ini)
 [![LVGL](https://img.shields.io/badge/LVGL-v9.6%2B-green.svg)](firmware/platformio.ini)
@@ -48,7 +49,7 @@
 ## Características y Arquitectura
 
 - **3 Pantallas Táctiles en el ESP32:** Panel editable (`Pantalla 1`), lista de sensores fijados (`Pantalla 2`, hasta 24 filas) y monitor de red estilo Administrador de Tareas (`Pantalla 3`).
-- **Protocolo Serie NDJSON + CRC-8/MAXIM:** Velocidad por defecto de `460800` baudios (también soporta `115200`) con autodetección CH340/CP210x/FTDI, handshake `hello`/`hello_ack` y transferencias confirmadas por ACK.
+- **Protocolo Serie NDJSON + CRC-8/MAXIM:** Velocidad por defecto de `460800` baudios (`115200` se puede seleccionar, actualmente es un problema conocido; consulta [Problemas Conocidos y Límites de Verificación](#problemas-conocidos-y-límites-de-verificación)) con autodetección CH340/CP210x/FTDI, handshake `hello`/`hello_ack` y transferencias confirmadas por ACK.
 - **Editor Visual en Vivo (Pantalla 1):** Arrastra, redimensiona, ajusta a grilla, vincula sensores con el constructor intuitivo **Display Format** (prefijo, decimales, sufijo, chips de unidad y vista previa), elige tamaños de fuente personalizados (`8–64 px`), estilos **Bold** / *Italic* y fuentes de Windows (rasterizadas a `.bin` LVGL en LittleFS `/fonts/`), configura umbrales de color y usa fondos en flash (`Slate`, `Obsidian Gold`), color sólido o hasta `10` fondos subidos a la microSD (`/bg/*.bin`) hasta 24 widgets, guardando en LittleFS (`/layout.json`).
 - **Registro Circular ("Bucle") en microSD de 2 GB y Visor Fluido:** Escribe archivos CSV rotativos de 4 MB con tope de `1800 MB` y `events.log` rotativo de `1 MB`, borrando automáticamente los más antiguos y sin bloquear si no hay tarjeta SD. `Log Viewer` carga los últimos `64 KB` sin interrumpir la telemetría en vivo del ESP32.
 - **Retroiluminación y Reposo Controlados por Serie:** Atenúa el PWM y pone el panel ILI9341 en reposo (`DISPOFF`/`SLPIN`) cuando dejan de llegar datos del host, sirviendo como indicador visual de desconexión.
@@ -137,7 +138,7 @@ Pestañas de la Web UI:
 2. **All Sensors:** Lista completa de LibreHardwareMonitor ordenada con **CPU** y **GPU** al principio, filtro de búsqueda, botón `Copy Key` y `Pin S2` para fijar filas en Pantalla 2.
 3. **Screen 1 Editor:** Editor visual con ajuste a grilla (`1/4/8 px`), barra de widgets (`label`, `arc`, `bar`, `sparkline`, `clock`, `panel`, máx. 24), constructor intuitivo **Display Format** (prefijo, decimales, sufijo, chips de unidad, vista previa y plantilla avanzada colapsable), tamaños de fuente personalizados (`8–64 px`), catálogo de fuentes de Windows + estilos **B** / *I* sincronizados a LittleFS (`/fonts/`, hasta `160 KB` por fuente), previsualización en vivo (`150 ms`), fondos integrados (`Slate`, `Obsidian Gold`), color sólido, hasta `10` fondos personalizados en microSD (`Cover` / `Contain`), `Reset Default` y `Save to ESP32`.
 4. **Log Viewer:** Permite elegir entre `Telemetry` (`log_*.csv`) y `Events` (`events.log` / `events.prev.log`), carga los últimos `64 KB` de forma rápida (con botón **Load Full File** si está recortado), muestra tablas formateadas con fecha/hora local y actualiza incrementos cada **5 segundos** sin congelar la pantalla del ESP32.
-5. **Settings & SD Logs:** Configuración de puerto COM (muestra puertos desconectados guardados como `(offline)`), baudios (`460800` / `115200`), frecuencia de sondeo, adaptador/unidad de red, tiempos/brillo de retroiluminación, intervalo de SD, `Allow LAN` (`0.0.0.0:8787`, requiere reiniciar; exige un `LAN PIN` de 4–8 dígitos con bloqueo tras 5 intentos), `Run on Startup` (Programador de Tareas COM con retraso de `5s` y reconciliación de ruta), descarga completa de CSV/logs y `Wipe SD Card`.
+5. **Settings & SD Logs:** Configuración de puerto COM (muestra puertos desconectados guardados como `(offline)`), baudios (`460800` por defecto; `115200` es un problema conocido), frecuencia de sondeo, adaptador/unidad de red, tiempos/brillo de retroiluminación, intervalo de SD, `Allow LAN` (`0.0.0.0:8787`, requiere reiniciar; exige un `LAN PIN` de 4–8 dígitos con bloqueo tras 5 intentos), `Run on Startup` (Programador de Tareas COM con retraso de `5s` y reconciliación de ruta), descarga completa de CSV/logs y `Wipe SD Card`.
 
 ### Registro Circular en microSD
 
@@ -159,6 +160,58 @@ Pestañas de la Web UI:
 | **La pantalla se atenúa o apaga con el PC encendido** | Host cerrado, cable USB desconectado o corte serie | Comportamiento de aviso esperado; verifica el estado en la bandeja del sistema y el cable USB. |
 | **Otro dispositivo en la red no abre la Web UI** | `Allow LAN` desactivado, falta reinicio o Firewall de Windows bloqueando TCP `8787` | Activa `Allow LAN`, reinicia la app host y permite el puerto TCP `8787` en Windows Defender Firewall. |
 | **La microSD figura sin montar (`sd_ok: false`)** | Tarjeta en `exFAT` / `NTFS`, mal insertada o sin tarjeta | Formatea la tarjeta en `FAT32` (unidad de asignación de 32 KB) y vuelve a insertarla. |
+
+---
+
+## Desarrollo Asistido por IA y Verificación
+
+### Desarrollo y Revisiones de Código
+
+Desarrollé este proyecto junto con **Google Antigravity** para programación agéntica asistida por IA. Ni todo el código ni todo el diseño provienen únicamente de IA ni únicamente de escritura manual.
+
+También completé dos rondas de revisiones de código independientes asistidas por IA usando sistemas distintos y apliqué los cambios que decidí corregir. Esas pasadas fueron revisiones asistidas por IA, no auditorías formales de seguridad, pruebas de penetración ni garantías de corrección.
+
+### Comprobaciones Automáticas en CI
+
+El flujo de GitHub Actions en [`.github/workflows/ci.yml`](.github/workflows/ci.yml) se ejecuta en cada push y pull request hacia `main`:
+
+- **Web UI (`ubuntu-latest`):** `npm --prefix web ci`, `npm --prefix web run typecheck`, `npm --prefix web run build`
+- **Host Rust (`windows-latest`):** `cargo test --manifest-path host/Cargo.toml`, `cargo clippy --manifest-path host/Cargo.toml --all-targets -- -D warnings`
+- **Puente .NET (`windows-latest`):** `dotnet build lhm-bridge/LhmBridge.csproj -c Release`
+- **Firmware y esquemas (`ubuntu-latest`):** `python tools/test_assets_and_schemas.py`, `pio test -d firmware -e native`, `pio run -d firmware -e esp32_2432s028r`
+
+CI no ejecuta pruebas end-to-end en navegador, sondeo real de sensores en `lhm-bridge`, ejecución del instalador de Windows ni pruebas sobre hardware físico ESP32.
+
+### Pruebas Manuales (`v2.0.6`)
+
+**Entorno de prueba:** `v2.0.6` en `Windows 11 Pro` (compilación `26300`), `ESP32-2432S028R` de un solo USB-C (táctil resistivo), microSD de `2 GB` en FAT32 y `460800` baudios.
+
+En ese entorno, probé y verifiqué:
+
+- Flasheo del firmware al ESP32 y salida de pantalla.
+- Las tres pantallas del ESP32, navegación táctil resistiva y reposo/reactivación de pantalla por serie.
+- Todas las páginas de la Web UI (Display Mirror, All Sensors, Screen 1 Editor, Log Viewer, Settings & SD Logs).
+- Edición en Screen 1 Editor para mover elementos, editar etiquetas y cambiar fuentes y fondos.
+- Persistencia de diseños, fuentes, fondos y ajustes tras reiniciar el host y apagar/encender el ESP32.
+- Lecturas de sensores en vivo (el ESP32 muestra un valor de FPS, aunque no se verificó por separado si proviene exactamente de RTSS) y recuperación tras desconectar/reconectar USB, reiniciar el host y reiniciar el ESP32.
+- Registro en microSD, visor de logs, comportamiento ante tarjeta ausente o ilegible y `Wipe SD Card`.
+- Acceso LAN, protección por PIN y acceso solo local con `Allow LAN` desactivado.
+- `Run at Startup`.
+- Instalador de Windows, actualización en sitio conservando ajustes y desinstalación; también se ejecutaron directamente los binarios portables de la release sin descomprimir desde el `.zip`.
+
+### Problemas Conocidos y Límites de Verificación
+
+**Problemas conocidos (en curso, detectados en las pruebas manuales de `v2.0.6`):**
+
+- Cambiar la velocidad a `115200` baudios en Settings deja el ESP32 en pantalla negra (`460800` baudios funciona).
+- La asociación de sensores de widgets y/o los ajustes min/max en Screen 1 Editor no funcionan como se espera.
+
+**No probado en esta pasada:**
+
+- Rotación circular completa de `1800 MB` en microSD y pruebas de larga duración / desbordamiento de `millis()` a los `49.7` días.
+- Extracción y ejecución directa desde `ESP32_Hardware_Monitor_v2_Portable_win-x64.zip` (las pruebas usaron los binarios portables de la release).
+- Confirmación independiente de que el FPS mostrado provenga específicamente de memoria compartida de RTSS.
+- Otras versiones de Windows (como Windows 10) u otras revisiones de `ESP32-2432S028R` y variantes de ESP32.
 
 ---
 
