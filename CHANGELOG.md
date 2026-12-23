@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.6] - 2026-12-23
+
+### Fixed
+- **Editor Preview & SD State Sync (`web/`, `host/src/web/mod.rs`):** Isolated live `Screen 1 Editor` preview drafts from host-authoritative `config.layout` so abandoned edits cannot silently persist on Settings saves; `POST /api/sd/wipe` and `DELETE /api/backgrounds/{name}` now clear cached preview PNGs and reset an active `sd:` background in `config.json`, pushing the fallback layout to the ESP32 and syncing the Web UI.
+- **LittleFS Font Pruning & ACK Gating (`host/src/serial/mod.rs`):** Protected open LVGL font handles during `flash_full` recovery by keeping `active ∪ target` font IDs, gated `exec_font_prune`, `device_fonts`, and `layout_ver` updates on `layout_ack` (including waiting for `layout_ack` on `ResetLayout` before pruning), and verified `layout_ack` on `PreviewLayout`.
+- **Large Custom Fonts (`firmware/`, `host/`):** Raised `MAX_FONT_BIN_BYTES` from `96 KB` to `160 KB` for bold/italic `56–64 px` fonts and validated `prepare_layout()` inside `PUT /api/layout` so oversized/unreadable fonts fail visibly with `400 Bad Request` instead of silently falling back.
+- **Single-Instance Mutex (`host/src/main.rs`, `host/src/tray/mod.rs`):** Acquired `ESP32HardwareMonitorV2Mutex` (`ERROR_ALREADY_EXISTS`) at startup before font scanning, COM probing, or `lhm-bridge` spawn; duplicate launches open the dashboard URL and exit immediately.
+- **Web UI Reliability (`web/`):** Threw errors on failed font fetches (`401`/non-OK) so `loadedFontFaces` retries cleanly, reset `customSizeMode` when switching selected widgets, cleared the `<input type="file">` after SD background uploads, and displayed unplugged saved COM ports as `(offline)` in Settings.
+
+### Changed / Performance
+- **SD Wipe Batching & Quota Recalibration (`firmware/src/storage/sd_logger.cpp`, `host/src/serial/mod.rs`):** Batched `wipe_dir_recursive` (`16` entries/pass), recalibrated `85%` card quota when mounting hot-inserted cards on `sd_wipe`, and returned `sd_wipe timeout` as a protocol error instead of resetting the serial link.
+- **Lazy SFNT Font Scanning (`host/src/assets/fonts.rs`):** Read only the 12-byte SFNT header, table directory, and `name` table instead of loading ~188.5 MB of full Windows `.ttf`/`.otf` files at startup.
+- **1 Hz Hot-Path & Screen 2 Polling (`host/`, `lhm-bridge/Program.cs`):** Borrowed `s1`/`s2`/`s3` in `TickMsg`, skipped `WsEvent::Telemetry` when no browser clients are connected, removed `"Memory"` from `required_extra_hw`, and added `PollMode::AllValues` (`"values"`) so Screen 2 skips building/serializing the 200+ sensor `tree`.
+- **Firmware Screen 1 Redraw & Format Parity (`firmware/`, `web/`):** Cached `last_ival`/`last_color`/`has_val` and compared `lv_label_get_text()` in `Screen1Main` to skip unchanged LVGL redraws/SD reads without adding `.dram0.bss` overhead, and reused `previewFmt` in `DisplayCanvas.tsx`.
+
+### Removed
+- Deleted unused `SensorProvider` trait (direct `async fn LhmSidecarProvider::poll`), `NicSample.{is_wifi, util}`, `BgItem.has_preview`, unread `latest_s1`/`latest_s2`/`latest_s3` locks, `Xpt2046Touch::update_calibration`, `api.getLayout`, and `wsClient.reconnect()`.
+
 ## [2.0.5] - 2026-12-23
 
 ### Added
