@@ -649,7 +649,6 @@ async fn post_sd_wipe(
 #[derive(Serialize)]
 struct BgItem {
     name: String,
-    has_preview: bool,
 }
 
 #[derive(Serialize)]
@@ -661,7 +660,6 @@ struct BgListResponse {
 async fn get_backgrounds(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<BgListResponse>, (StatusCode, String)> {
-    let cache = crate::assets::bg::bg_cache_dir(&state.config_path);
     let connected = state.device_status.read().await.connected;
     if !connected {
         return Ok(Json(BgListResponse {
@@ -677,13 +675,7 @@ async fn get_backgrounds(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     match rx.await {
         Ok(Ok((sd_ok, names))) => {
-            let items = names
-                .into_iter()
-                .map(|name| {
-                    let has_preview = cache.join(format!("{name}.png")).exists();
-                    BgItem { name, has_preview }
-                })
-                .collect();
+            let items = names.into_iter().map(|name| BgItem { name }).collect();
             Ok(Json(BgListResponse { sd_ok, items }))
         }
         Ok(Err(e)) => Err((StatusCode::BAD_GATEWAY, e)),

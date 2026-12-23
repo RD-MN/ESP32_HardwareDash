@@ -3,7 +3,6 @@ export type WidgetType = 'label' | 'arc' | 'bar' | 'sparkline' | 'clock' | 'pane
 
 export interface BgItem {
   name: string;
-  has_preview: boolean;
 }
 
 export interface BgListResponse {

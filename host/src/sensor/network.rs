@@ -110,10 +110,8 @@ mod tests {
     fn sample(name: &str, down: u64, up: u64) -> NicSample {
         NicSample {
             name: name.into(),
-            is_wifi: name.to_ascii_lowercase().contains("wi-fi"),
             down_bps: down,
             up_bps: up,
-            util: 0.0,
         }
     }
 

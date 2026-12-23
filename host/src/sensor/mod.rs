@@ -4,8 +4,6 @@ pub mod rtss;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DerivedMetrics {
@@ -27,10 +25,8 @@ pub struct DerivedMetrics {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NicSample {
     pub name: String,
-    pub is_wifi: bool,
     pub down_bps: u64,
     pub up_bps: u64,
-    pub util: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,12 +60,4 @@ pub enum PollMode {
     Fast,
     AllValues,
     FullTree,
-}
-
-pub trait SensorProvider: Send {
-    fn poll<'a>(
-        &'a mut self,
-        mode: PollMode,
-        extra_hw: &'a [String],
-    ) -> Pin<Box<dyn Future<Output = Result<SensorSnapshot, String>> + Send + 'a>>;
 }

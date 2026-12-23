@@ -10,7 +10,6 @@ using SwipeCallback = void (*)(int8_t direction); // +1 = next (swipe left), -1 
 class Xpt2046Touch {
 public:
     void init(const RuntimeConfig& cfg, SwipeCallback on_swipe);
-    void update_calibration(const RuntimeConfig& cfg);
     void set_locked_off(bool off) { locked_off_ = off; }
 
 private:

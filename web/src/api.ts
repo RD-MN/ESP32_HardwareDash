@@ -79,7 +79,6 @@ export const api = {
   getConfig: () => apiFetch<AppConfig>('/api/config'),
   putConfig: (cfg: AppConfig) =>
     apiFetch<AppConfig>('/api/config', { method: 'PUT', body: JSON.stringify(cfg) }),
-  getLayout: () => apiFetch<Layout>('/api/layout'),
   putLayout: (layout: Layout) =>
     apiFetch<Layout>('/api/layout', { method: 'PUT', body: JSON.stringify(layout) }),
   resetLayout: () => apiFetch<Layout>('/api/layout/reset', { method: 'POST' }),
@@ -260,21 +259,6 @@ export function createWsClient(
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify(obj));
       }
-    },
-    reconnect() {
-      if (closed) return;
-      if (retryTimer !== null) {
-        clearTimeout(retryTimer);
-        retryTimer = null;
-      }
-      if (ws) {
-        ws.onopen = null;
-        ws.onclose = null;
-        ws.onmessage = null;
-        ws.close();
-        ws = null;
-      }
-      connect();
     },
     close() {
       closed = true;

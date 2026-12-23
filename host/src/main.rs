@@ -13,7 +13,7 @@ use crate::protocol::TickMsg;
 use crate::sensor::lhm_sidecar::LhmSidecarProvider;
 use crate::sensor::network::NetworkTracker;
 use crate::sensor::rtss::read_rtss_fps;
-use crate::sensor::{PollMode, SensorProvider, SensorSnapshot};
+use crate::sensor::{PollMode, SensorSnapshot};
 use crate::serial::{spawn_serial_worker, DeviceStatus, SerialCommand};
 use crate::web::{build_router, AppState, WsEvent};
 use chrono::Local;

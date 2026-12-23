@@ -48,10 +48,8 @@ internal sealed class DerivedMetrics
 internal sealed class NicSample
 {
     [JsonPropertyName("name")] public string Name { get; set; } = "";
-    [JsonPropertyName("is_wifi")] public bool IsWifi { get; set; }
     [JsonPropertyName("down_bps")] public ulong DownBps { get; set; }
     [JsonPropertyName("up_bps")] public ulong UpBps { get; set; }
-    [JsonPropertyName("util")] public double Util { get; set; }
 }
 
 internal sealed class HardwareNode
@@ -159,7 +157,6 @@ internal static class Program
                 string prefix = isWifi ? "wi-fi" : "ethernet";
                 ulong downBps = 0;
                 ulong upBps = 0;
-                double util = 0;
 
                 foreach (ISensor s in hw.Sensors)
                 {
@@ -180,7 +177,6 @@ internal static class Program
                     else if (sname.Contains("utilization"))
                     {
                         normKey = $"{prefix}_network_utilization";
-                        util = val;
                     }
                     else
                     {
@@ -209,10 +205,8 @@ internal static class Program
                 resp.Nics.Add(new NicSample
                 {
                     Name = hw.Name,
-                    IsWifi = isWifi,
                     DownBps = downBps,
-                    UpBps = upBps,
-                    Util = Math.Round(util, 2)
+                    UpBps = upBps
                 });
                 if (node != null) resp.Tree!.Add(node);
                 continue;

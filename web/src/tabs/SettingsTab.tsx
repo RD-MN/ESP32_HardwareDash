@@ -111,6 +111,9 @@ export function SettingsTab({ config, ports, nics, onSaveConfig, onSdWiped }: Pr
               }
             >
               <option value="">Auto-detect (CH340/CP210x + Handshake)</option>
+              {draft.com_port && !ports.some((p) => p.name === draft.com_port) && (
+                <option value={draft.com_port}>{draft.com_port} (offline)</option>
+              )}
               {ports.map((p) => (
                 <option key={p.name} value={p.name}>
                   {p.name} — {p.desc}
