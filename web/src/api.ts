@@ -86,11 +86,19 @@ export const api = {
     apiFetch<void>('/api/screen', { method: 'POST', body: JSON.stringify({ id }) }),
   sensors: () => apiFetch<HardwareNode[]>('/api/sensors'),
   sdLogs: (signal?: AbortSignal) => apiFetch<SdFileEntry[]>('/api/sd/logs', { signal }),
-  sdReadText: async (name: string, signal?: AbortSignal): Promise<string> => {
+  sdReadText: async (
+    name: string,
+    opts?: { tail?: number; offset?: number; signal?: AbortSignal }
+  ): Promise<{ text: string; fileSize: number; startOffset: number }> => {
     const headers = new Headers({ 'X-Requested-With': 'esp32-hwm' });
     const pin = getSavedPin();
     if (pin) headers.set('X-Pin', pin);
-    const res = await fetch(`/api/sd/logs/${encodeURIComponent(name)}`, { headers, signal });
+    const params = new URLSearchParams();
+    if (opts?.tail && opts.tail > 0) params.set('tail', String(opts.tail));
+    if (opts?.offset && opts.offset > 0) params.set('offset', String(opts.offset));
+    const qs = params.toString();
+    const url = `/api/sd/logs/${encodeURIComponent(name)}${qs ? `?${qs}` : ''}`;
+    const res = await fetch(url, { headers, signal: opts?.signal });
     if (res.status === 401) {
       notifyUnauthorized();
       throw new UnauthorizedError();
@@ -99,7 +107,10 @@ export const api = {
       const txt = await res.text();
       throw new Error(txt || `HTTP ${res.status}`);
     }
-    return res.text();
+    const fileSize = Number(res.headers.get('X-SD-File-Size') ?? '0') || 0;
+    const startOffset = Number(res.headers.get('X-SD-Start-Offset') ?? '0') || 0;
+    const text = await res.text();
+    return { text, fileSize, startOffset };
   },
   sdWipe: () => apiFetch<{ ok: boolean; layout?: Layout | null }>('/api/sd/wipe', { method: 'POST' }),
   listBackgrounds: () => apiFetch<BgListResponse>('/api/backgrounds'),

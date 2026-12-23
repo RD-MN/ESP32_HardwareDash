@@ -86,5 +86,7 @@ void loop() {
     if (!is_off && !was_sleeping) {
         lv_timer_handler();
     }
-    delay(5);
+    if (Serial.available() == 0) {
+        delay(5);
+    }
 }

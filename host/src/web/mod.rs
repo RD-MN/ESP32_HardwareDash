@@ -6,7 +6,7 @@ use crate::protocol::{
 use crate::sensor::HardwareNode;
 use crate::serial::{list_available_ports, DeviceStatus, PortInfo, SerialCommand};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -543,31 +543,42 @@ pub fn is_safe_sd_filename(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
 }
 
+#[derive(Deserialize, Default)]
+struct SdLogQuery {
+    offset: Option<u64>,
+    tail: Option<u32>,
+}
+
 async fn get_sd_log_file(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
+    Query(q): Query<SdLogQuery>,
 ) -> Result<Response, (StatusCode, String)> {
     if !is_safe_sd_filename(&name) {
         return Err((StatusCode::BAD_REQUEST, "invalid filename".into()));
     }
+    let offset = q.offset.unwrap_or(0);
+    let tail = q.tail.filter(|&t| t > 0).map(|t| t.min(4 * 1024 * 1024));
     let (tx, rx) = oneshot::channel();
     state
         .serial_tx
         .send(SerialCommand::DownloadSdLog {
             filename: name.clone(),
+            offset,
+            tail,
             reply: tx,
         })
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let data = match rx.await {
+    let dl = match rx.await {
         Ok(Ok(d)) => d,
         Ok(Err(e)) => return Err((StatusCode::BAD_GATEWAY, e)),
         Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
     };
 
     let disp = format!("attachment; filename=\"{name}\"");
-    let mut resp = data.into_response();
+    let mut resp = dl.data.into_response();
     resp.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static(content_type_for_sd_file(&name)),
@@ -576,6 +587,12 @@ async fn get_sd_log_file(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    if let Ok(hv) = HeaderValue::from_str(&dl.file_size.to_string()) {
+        resp.headers_mut().insert("x-sd-file-size", hv);
+    }
+    if let Ok(hv) = HeaderValue::from_str(&dl.start_offset.to_string()) {
+        resp.headers_mut().insert("x-sd-start-offset", hv);
+    }
     if let Ok(hv) = HeaderValue::from_str(&disp) {
         resp.headers_mut().insert(header::CONTENT_DISPOSITION, hv);
     }

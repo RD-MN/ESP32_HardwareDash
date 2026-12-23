@@ -10,7 +10,7 @@ use base64::Engine;
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serialport::{SerialPort, SerialPortType};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -30,6 +30,13 @@ pub struct DeviceStatus {
     pub layout_ver: u16,
 }
 
+#[derive(Debug, Clone)]
+pub struct SdDownloadResult {
+    pub data: Vec<u8>,
+    pub start_offset: u64,
+    pub file_size: u64,
+}
+
 #[derive(Debug)]
 pub enum SerialCommand {
     SendTick(String),
@@ -41,7 +48,9 @@ pub enum SerialCommand {
     ListSdLogs(oneshot::Sender<Result<Vec<SdFileEntry>, String>>),
     DownloadSdLog {
         filename: String,
-        reply: oneshot::Sender<Result<Vec<u8>, String>>,
+        offset: u64,
+        tail: Option<u32>,
+        reply: oneshot::Sender<Result<SdDownloadResult, String>>,
     },
     WipeSd(oneshot::Sender<Result<(), String>>),
     ListSdBackgrounds(oneshot::Sender<Result<(bool, Vec<String>), String>>),
@@ -482,6 +491,7 @@ pub fn spawn_serial_worker(
             }
             let mut last_rtc_sync = Instant::now();
             let mut last_tick_json: Option<String> = None;
+            let mut deferred_cmds: VecDeque<SerialCommand> = VecDeque::new();
             let mut line_buf = String::new();
 
             while !broken && !shutdown.load(Ordering::Relaxed) {
@@ -535,6 +545,13 @@ pub fn spawn_serial_worker(
                 let mut pending_tick: Option<String> = None;
                 let mut pending_preview: Option<Layout> = None;
                 let mut other_cmds: Vec<SerialCommand> = Vec::new();
+                while let Some(cmd) = deferred_cmds.pop_front() {
+                    match cmd {
+                        SerialCommand::SendTick(json) => pending_tick = Some(json),
+                        SerialCommand::PreviewLayout(l) => pending_preview = Some(l),
+                        cmd => other_cmds.push(cmd),
+                    }
+                }
                 loop {
                     match rx.try_recv() {
                         Ok(SerialCommand::SendTick(json)) => pending_tick = Some(json),
@@ -774,8 +791,27 @@ pub fn spawn_serial_worker(
                                 }
                             }
                         }
-                        SerialCommand::DownloadSdLog { filename, reply } => {
-                            match exec_sd_download(&mut port, &mut reader, &filename, &mut seq, &status, &on_screen_from_device) {
+                        SerialCommand::DownloadSdLog {
+                            filename,
+                            offset,
+                            tail,
+                            reply,
+                        } => {
+                            let res = exec_sd_download(
+                                &mut port,
+                                &mut reader,
+                                &filename,
+                                offset,
+                                tail,
+                                &mut seq,
+                                &status,
+                                &on_screen_from_device,
+                                &reply,
+                                &mut rx,
+                                &mut deferred_cmds,
+                                &mut last_tick_json,
+                            );
+                            match res {
                                 Ok(proto_res) => {
                                     let _ = reply.send(proto_res);
                                 }
@@ -918,22 +954,44 @@ fn exec_sd_ls(
     Ok(Err("sd_ls timeout".into()))
 }
 
-fn exec_sd_download_io<W: Write, R: BufRead, F: FnMut(&str)>(
+#[allow(clippy::too_many_arguments)]
+fn exec_sd_download_io<W, R, F, C, T>(
     writer: &mut W,
     reader: &mut R,
     filename: &str,
+    initial_offset: u64,
+    tail: Option<u32>,
     seq: &mut u16,
     mut on_other_line: F,
-) -> Result<Result<Vec<u8>, String>, String> {
+    mut should_cancel: C,
+    mut on_tick_window: T,
+) -> Result<Result<SdDownloadResult, String>, String>
+where
+    W: Write,
+    R: BufRead,
+    F: FnMut(&str),
+    C: FnMut() -> bool,
+    T: FnMut(&mut W) -> std::io::Result<()>,
+{
     let mut out = Vec::new();
-    let mut offset: u64 = 0;
+    let mut offset: u64 = initial_offset;
+    let mut start_offset: u64 = initial_offset;
+    let mut file_size: u64 = 0;
+    let mut first_chunk = true;
 
     loop {
+        if should_cancel() {
+            return Ok(Err("download cancelled".into()));
+        }
+        on_tick_window(writer).map_err(|e| e.to_string())?;
+
         *seq = seq.wrapping_add(1);
+        let req_tail = if first_chunk { tail } else { None };
         let req = serde_json::to_string(&SdGetMsg {
             t: "sd_get",
             f: filename,
             off: offset,
+            tail: req_tail,
             seq: *seq,
         })
         .map_err(|e| e.to_string())?;
@@ -945,12 +1003,25 @@ fn exec_sd_download_io<W: Write, R: BufRead, F: FnMut(&str)>(
         let mut got_chunk = false;
 
         while Instant::now() < deadline {
+            if should_cancel() {
+                return Ok(Err("download cancelled".into()));
+            }
             match read_line_bounded(reader, &mut line, MAX_SERIAL_LINE_BYTES) {
                 Ok(0) => return Err("serial closed".into()),
                 Ok(_) => {
                     let trimmed = line.trim();
                     if let Ok(chunk) = serde_json::from_str::<SdChunkMsg>(trimmed) {
-                        if chunk.t == "sd_chunk" && chunk.seq == *seq && chunk.off == offset {
+                        let off_ok = chunk.off == offset
+                            || (first_chunk && req_tail.is_some() && chunk.off >= offset);
+                        if chunk.t == "sd_chunk" && chunk.seq == *seq && off_ok {
+                            if first_chunk {
+                                start_offset = chunk.off;
+                                offset = chunk.off;
+                                first_chunk = false;
+                            }
+                            if let Some(sz) = chunk.sz {
+                                file_size = sz;
+                            }
                             let bytes = match base64::engine::general_purpose::STANDARD.decode(&chunk.d) {
                                 Ok(b) => b,
                                 Err(e) => return Ok(Err(format!("base64 error: {e}"))),
@@ -966,12 +1037,30 @@ fn exec_sd_download_io<W: Write, R: BufRead, F: FnMut(&str)>(
                             }
                             offset += bytes.len() as u64;
                             out.extend_from_slice(&bytes);
+                            if file_size > 0 && offset >= file_size {
+                                return Ok(Ok(SdDownloadResult {
+                                    data: out,
+                                    start_offset,
+                                    file_size,
+                                }));
+                            }
                             got_chunk = true;
                             break;
                         }
                     } else if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
                         if v.get("t").and_then(|t| t.as_str()) == Some("sd_eof") {
-                            return Ok(Ok(out));
+                            let eof_sz = v
+                                .get("sz")
+                                .and_then(|s| s.as_u64())
+                                .unwrap_or(file_size.max(offset));
+                            if first_chunk {
+                                start_offset = offset;
+                            }
+                            return Ok(Ok(SdDownloadResult {
+                                data: out,
+                                start_offset,
+                                file_size: eof_sz,
+                            }));
                         }
                         if v.get("t").and_then(|t| t.as_str()) == Some("sd_err") {
                             if let Ok(ack) = serde_json::from_value::<AckMsg>(v) {
@@ -996,17 +1085,56 @@ fn exec_sd_download_io<W: Write, R: BufRead, F: FnMut(&str)>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn exec_sd_download(
     port: &mut Box<dyn SerialPort>,
     reader: &mut BufReader<Box<dyn SerialPort>>,
     filename: &str,
+    initial_offset: u64,
+    tail: Option<u32>,
     seq: &mut u16,
     status: &Arc<RwLock<DeviceStatus>>,
     on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
-) -> Result<Result<Vec<u8>, String>, String> {
-    exec_sd_download_io(port, reader, filename, seq, |trimmed| {
-        handle_inbound_scr(trimmed, status, on_screen_from_device);
-    })
+    reply: &oneshot::Sender<Result<SdDownloadResult, String>>,
+    rx: &mut mpsc::Receiver<SerialCommand>,
+    deferred_cmds: &mut VecDeque<SerialCommand>,
+    last_tick_json: &mut Option<String>,
+) -> Result<Result<SdDownloadResult, String>, String> {
+    let mut last_interleave = Instant::now();
+    exec_sd_download_io(
+        port,
+        reader,
+        filename,
+        initial_offset,
+        tail,
+        seq,
+        |trimmed| {
+            handle_inbound_scr(trimmed, status, on_screen_from_device);
+        },
+        || reply.is_closed(),
+        |writer| {
+            if last_interleave.elapsed() < Duration::from_millis(500) {
+                return Ok(());
+            }
+            last_interleave = Instant::now();
+            let mut latest_tick: Option<String> = None;
+            loop {
+                match rx.try_recv() {
+                    Ok(SerialCommand::SendTick(json)) => latest_tick = Some(json),
+                    Ok(cmd) => deferred_cmds.push_back(cmd),
+                    Err(mpsc::error::TryRecvError::Empty) | Err(mpsc::error::TryRecvError::Disconnected) => {
+                        break;
+                    }
+                }
+            }
+            if let Some(json) = latest_tick {
+                writeln!(writer, "{json}")?;
+                writer.flush()?;
+                *last_tick_json = Some(json);
+            }
+            Ok(())
+        },
+    )
 }
 
 fn exec_sd_wipe(
@@ -1405,8 +1533,18 @@ mod tests {
             .to_vec(),
         );
         let mut seq = 1u16;
-        let res = exec_sd_download_io(&mut writer, &mut reader, "events.log", &mut seq, |_| {})
-            .expect("io ok");
+        let res = exec_sd_download_io(
+            &mut writer,
+            &mut reader,
+            "events.log",
+            0,
+            None,
+            &mut seq,
+            |_| {},
+            || false,
+            |_| Ok(()),
+        )
+        .expect("io ok");
         assert_eq!(res.unwrap_err(), "empty sd_chunk");
     }
 
@@ -1422,12 +1560,80 @@ mod tests {
         let mut reader = Cursor::new(stream.into_bytes());
         let mut seq = 1u16;
         let mut seen = Vec::new();
-        let res = exec_sd_download_io(&mut writer, &mut reader, "events.log", &mut seq, |line| {
-            seen.push(line.to_string());
-        })
+        let res = exec_sd_download_io(
+            &mut writer,
+            &mut reader,
+            "events.log",
+            0,
+            None,
+            &mut seq,
+            |line| {
+                seen.push(line.to_string());
+            },
+            || false,
+            |_| Ok(()),
+        )
         .expect("io ok")
         .expect("proto ok");
-        assert_eq!(res, payload);
+        assert_eq!(res.data, payload);
+        assert_eq!(res.start_offset, 0);
+        assert_eq!(res.file_size, payload.len() as u64);
         assert_eq!(seen.len(), 1);
+    }
+
+    #[test]
+    fn exec_sd_download_tail_completes_on_sz_and_supports_cancel_and_ticks() {
+        let payload = b"tail_row\n";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(payload);
+        let crc = crc8_maxim(payload);
+        let stream = format!(
+            "{{\"t\":\"sd_chunk\",\"seq\":2,\"off\":120,\"sz\":129,\"d\":\"{b64}\",\"crc\":{crc}}}\n"
+        );
+        let mut writer = Vec::new();
+        let mut reader = Cursor::new(stream.into_bytes());
+        let mut seq = 1u16;
+        let mut tick_calls = 0usize;
+        let res = exec_sd_download_io(
+            &mut writer,
+            &mut reader,
+            "log_000001.csv",
+            0,
+            Some(64),
+            &mut seq,
+            |_| {},
+            || false,
+            |w| {
+                tick_calls += 1;
+                writeln!(w, "{{\"t\":\"tick\"}}")
+            },
+        )
+        .expect("io ok")
+        .expect("proto ok");
+        assert_eq!(tick_calls, 1);
+        assert_eq!(res.data, payload);
+        assert_eq!(res.start_offset, 120);
+        assert_eq!(res.file_size, 129);
+        let written = String::from_utf8(writer).unwrap();
+        assert!(written.contains("\"tail\":64"));
+        assert!(written.contains("{\"t\":\"tick\"}"));
+
+        // Cancelled before sending sd_get
+        let mut writer2 = Vec::new();
+        let mut reader2 = Cursor::new(Vec::<u8>::new());
+        let mut seq2 = 1u16;
+        let cancelled = exec_sd_download_io(
+            &mut writer2,
+            &mut reader2,
+            "events.log",
+            0,
+            None,
+            &mut seq2,
+            |_| {},
+            || true,
+            |_| Ok(()),
+        )
+        .expect("io ok");
+        assert_eq!(cancelled.unwrap_err(), "download cancelled");
+        assert!(writer2.is_empty());
     }
 }

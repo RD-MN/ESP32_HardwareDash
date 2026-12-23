@@ -33,7 +33,9 @@ public:
     void log_event(const char* level, const char* msg, uint32_t unix_ts = 0);
 
     bool list_logs(JsonArray out);
-    int read_chunk(const char* filename, uint32_t offset, uint8_t* out_buf, size_t max_len);
+    int read_chunk(const char* filename, uint32_t offset, uint32_t tail_bytes,
+                   uint8_t* out_buf, size_t max_len,
+                   uint32_t& actual_off_out, uint32_t& file_size_out);
     bool wipe_card(uint32_t unix_ts, const char*& err_out);
 
     bool list_backgrounds(JsonArray out);
@@ -56,10 +58,15 @@ private:
     char bg_tx_name_[28]{};
     uint32_t bg_tx_written_ = 0;
     uint32_t bg_tx_expected_ = 0;
+    char read_path_[64]{};
+    uint32_t read_pos_ = 0;
+    uint32_t read_size_ = 0;
+    uint32_t read_last_ms_ = 0;
 
     char ram_buf_[4096]{};
     size_t ram_len_ = 0;
 
+    void close_read_cache();
     void update_quota();
     void scan_existing();
     void ensure_active_chunk();

@@ -88,6 +88,7 @@ function levelColor(level: string): string {
 }
 
 const PAGE_SIZE = 200;
+const DEFAULT_TAIL_BYTES = 65536;
 
 export function LogViewerTab() {
   const [logKind, setLogKind] = useState<LogKind | null>(null);
@@ -100,7 +101,9 @@ export function LogViewerTab() {
   const [loadingContent, setLoadingContent] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
+  const [isTruncated, setIsTruncated] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const loadedOffsetRef = useRef(0);
   const inFlightRef = useRef(false);
   const reqIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
@@ -168,6 +171,8 @@ export function LogViewerTab() {
     cancelListPending();
     setLogKind(kind);
     setHasLoaded(false);
+    setIsTruncated(false);
+    loadedOffsetRef.current = 0;
     setLoadingContent(false);
     setTelemRows([]);
     setEventRows([]);
@@ -175,9 +180,14 @@ export function LogViewerTab() {
     await refreshList(kind);
   };
 
-  const fetchLogContent = async (kind: LogKind, file: string, silent: boolean) => {
+  const fetchLogContent = async (
+    kind: LogKind,
+    file: string,
+    mode: 'tail' | 'full' | 'delta'
+  ) => {
     if (!file || inFlightRef.current) return;
     inFlightRef.current = true;
+    const silent = mode === 'delta';
     const reqId = ++reqIdRef.current;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -187,14 +197,48 @@ export function LogViewerTab() {
       setPage(0);
     }
     try {
-      const text = await api.sdReadText(file, ctrl.signal);
+      let res =
+        mode === 'delta'
+          ? await api.sdReadText(file, { offset: loadedOffsetRef.current, signal: ctrl.signal })
+          : mode === 'tail'
+            ? await api.sdReadText(file, { tail: DEFAULT_TAIL_BYTES, signal: ctrl.signal })
+            : await api.sdReadText(file, { signal: ctrl.signal });
       if (reqId !== reqIdRef.current) return;
-      if (kind === 'telemetry') {
-        setTelemRows(parseTelemetryCsv(text));
-        setEventRows([]);
+
+      if (mode === 'delta' && res.fileSize < loadedOffsetRef.current) {
+        // File rotated or wiped: reload latest tail window cleanly.
+        res = await api.sdReadText(file, { tail: DEFAULT_TAIL_BYTES, signal: ctrl.signal });
+        if (reqId !== reqIdRef.current) return;
+        loadedOffsetRef.current = res.fileSize;
+        setIsTruncated(res.startOffset > 0);
+        if (kind === 'telemetry') {
+          setTelemRows(parseTelemetryCsv(res.text));
+          setEventRows([]);
+        } else {
+          setEventRows(parseEventsLog(res.text));
+          setTelemRows([]);
+        }
+      } else if (mode === 'delta') {
+        loadedOffsetRef.current = Math.max(loadedOffsetRef.current, res.fileSize);
+        if (res.text.length > 0) {
+          if (kind === 'telemetry') {
+            const added = parseTelemetryCsv(res.text);
+            if (added.length > 0) setTelemRows((prev) => [...added, ...prev]);
+          } else {
+            const added = parseEventsLog(res.text);
+            if (added.length > 0) setEventRows((prev) => [...added, ...prev]);
+          }
+        }
       } else {
-        setEventRows(parseEventsLog(text));
-        setTelemRows([]);
+        loadedOffsetRef.current = res.fileSize;
+        setIsTruncated(res.startOffset > 0);
+        if (kind === 'telemetry') {
+          setTelemRows(parseTelemetryCsv(res.text));
+          setEventRows([]);
+        } else {
+          setEventRows(parseEventsLog(res.text));
+          setTelemRows([]);
+        }
       }
       setErr(null);
       setHasLoaded(true);
@@ -215,7 +259,12 @@ export function LogViewerTab() {
 
   const loadSelectedFile = async () => {
     if (!logKind || !selectedFile) return;
-    await fetchLogContent(logKind, selectedFile, false);
+    await fetchLogContent(logKind, selectedFile, 'tail');
+  };
+
+  const loadFullFile = async () => {
+    if (!logKind || !selectedFile) return;
+    await fetchLogContent(logKind, selectedFile, 'full');
   };
 
   useEffect(() => {
@@ -228,7 +277,7 @@ export function LogViewerTab() {
       timerId = window.setTimeout(async () => {
         if (cancelled) return;
         if (!document.hidden && !inFlightRef.current) {
-          await fetchLogContent(logKind, selectedFile, true);
+          await fetchLogContent(logKind, selectedFile, 'delta');
         }
         scheduleNext();
       }, 5000);
@@ -284,6 +333,8 @@ export function LogViewerTab() {
                 cancelPending();
                 setSelectedFile((e.target as HTMLSelectElement).value);
                 setHasLoaded(false);
+                setIsTruncated(false);
+                loadedOffsetRef.current = 0;
                 setLoadingContent(false);
                 setTelemRows([]);
                 setEventRows([]);
@@ -318,6 +369,19 @@ export function LogViewerTab() {
             >
               {loadingContent ? 'Downloading...' : 'Load / Refresh'}
             </button>
+            {hasLoaded && isTruncated && (
+              <>
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={loadingContent || !selectedFile}
+                  onClick={loadFullFile}
+                >
+                  Load Full File
+                </button>
+                <span class="pill">Showing latest 64 KB</span>
+              </>
+            )}
             <label class="row" style={{ fontSize: '12.5px', color: 'var(--muted)', cursor: 'pointer' }}>
               <input
                 type="checkbox"

@@ -360,6 +360,8 @@ pub struct SdGetMsg<'a> {
     pub t: &'static str,
     pub f: &'a str,
     pub off: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tail: Option<u32>,
     pub seq: u16,
 }
 
@@ -368,6 +370,8 @@ pub struct SdChunkMsg {
     pub t: String,
     pub seq: u16,
     pub off: u64,
+    #[serde(default)]
+    pub sz: Option<u64>,
     pub d: String,
     pub crc: u8,
 }
