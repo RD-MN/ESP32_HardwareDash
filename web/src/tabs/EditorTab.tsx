@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { DisplayCanvas } from '../components/DisplayCanvas';
+import {
+  buildFmt,
+  parseFmt,
+  previewFmt,
+  suggestFormatForSensor,
+  UNIT_CHIPS,
+} from '../utils/formatBuilder';
 import type { BgPreset, FontSize, Layout, Screen3Data, TextAlign, Widget, WidgetType } from '../types';
 
 interface Props {
@@ -40,6 +47,7 @@ export function EditorTab({
   const [gridSnap, setGridSnap] = useState<number>(4);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [showRawFmt, setShowRawFmt] = useState(false);
   const [hostWidth, setHostWidth] = useState<number>(640);
   const canvasHostRef = useRef<HTMLDivElement>(null);
   const debounceRef = useRef<number | null>(null);
@@ -403,9 +411,23 @@ export function EditorTab({
                 <label>Sensor Binding</label>
                 <select
                   value={selected.sensor ?? ''}
-                  onChange={(e) =>
-                    updateWidget(selected.id, { sensor: (e.target as HTMLSelectElement).value || undefined })
-                  }
+                  onChange={(e) => {
+                    const nextSensor = (e.target as HTMLSelectElement).value || undefined;
+                    if (selected.type === 'label' && nextSensor) {
+                      const prevSensor = selected.sensor;
+                      const prevFmt = selected.fmt ?? '{}';
+                      const shouldSuggest =
+                        !prevSensor ||
+                        prevFmt === '{}' ||
+                        prevFmt === suggestFormatForSensor(prevSensor);
+                      updateWidget(selected.id, {
+                        sensor: nextSensor,
+                        ...(shouldSuggest ? { fmt: suggestFormatForSensor(nextSensor) } : {}),
+                      });
+                    } else {
+                      updateWidget(selected.id, { sensor: nextSensor });
+                    }
+                  }}
                 >
                   <option value="">(Static Text)</option>
                   {allKeys.map((k) => (
@@ -426,16 +448,112 @@ export function EditorTab({
               </div>
             )}
 
-            {selected.type === 'label' && selected.sensor && (
-              <div class="field">
-                <label>Format Template ({'{}'} or {'{:.1}'})</label>
-                <input
-                  type="text"
-                  value={selected.fmt ?? '{}'}
-                  onInput={(e) => updateWidget(selected.id, { fmt: (e.target as HTMLInputElement).value })}
-                />
-              </div>
-            )}
+            {selected.type === 'label' && selected.sensor && (() => {
+              const rawFmt = selected.fmt ?? '{}';
+              const parsed = parseFmt(rawFmt);
+              const rawOpen = showRawFmt || !parsed.isStandard;
+              const liveVal = Object.hasOwn(s1Data, selected.sensor)
+                ? s1Data[selected.sensor]
+                : undefined;
+              return (
+                <div class="field" style={{ marginBottom: '12px' }}>
+                  <div class="row" style={{ justifyContent: 'space-between', marginBottom: '2px' }}>
+                    <label style={{ margin: 0 }}>Display Format</label>
+                    <span class="pill mono" style={{ padding: '2px 8px', fontSize: '11px' }}>
+                      Preview: {previewFmt(rawFmt, liveVal)}
+                    </span>
+                  </div>
+                  <div class="field-2col">
+                    <div class="field" style={{ marginBottom: '6px' }}>
+                      <label>Prefix</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Ram: "
+                        value={parsed.isStandard ? parsed.prefix : ''}
+                        onInput={(e) => {
+                          const prefix = (e.target as HTMLInputElement).value;
+                          updateWidget(selected.id, {
+                            fmt: buildFmt(prefix, parsed.decimals, parsed.suffix),
+                          });
+                        }}
+                      />
+                    </div>
+                    <div class="field" style={{ marginBottom: '6px' }}>
+                      <label>Suffix / Unit</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. °C"
+                        value={parsed.isStandard ? parsed.suffix : ''}
+                        onInput={(e) => {
+                          const suffix = (e.target as HTMLInputElement).value;
+                          updateWidget(selected.id, {
+                            fmt: buildFmt(parsed.isStandard ? parsed.prefix : '', parsed.decimals, suffix),
+                          });
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div class="field" style={{ marginBottom: '6px' }}>
+                    <label>Decimals</label>
+                    <select
+                      value={parsed.decimals}
+                      onChange={(e) => {
+                        const dec = Number((e.target as HTMLSelectElement).value) === 1 ? 1 : 0;
+                        updateWidget(selected.id, {
+                          fmt: buildFmt(parsed.isStandard ? parsed.prefix : '', dec, parsed.suffix),
+                        });
+                      }}
+                    >
+                      <option value={0}>Whole number (42)</option>
+                      <option value={1}>1 decimal (42.5)</option>
+                    </select>
+                  </div>
+                  <div class="chip-row">
+                    {UNIT_CHIPS.map((unit) => {
+                      const active = parsed.isStandard && parsed.suffix === unit;
+                      return (
+                        <button
+                          key={unit}
+                          type="button"
+                          class={`chip ${active ? 'active' : ''}`}
+                          onClick={() =>
+                            updateWidget(selected.id, {
+                              fmt: buildFmt(
+                                parsed.isStandard ? parsed.prefix : '',
+                                parsed.decimals,
+                                active ? '' : unit
+                              ),
+                            })
+                          }
+                        >
+                          {unit.trim() || unit}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div class="row" style={{ justifyContent: 'space-between' }}>
+                    <button
+                      type="button"
+                      class="link-btn"
+                      onClick={() => setShowRawFmt((prev) => !prev)}
+                    >
+                      {rawOpen ? 'Hide advanced template' : 'Advanced template'}
+                    </button>
+                  </div>
+                  {rawOpen && (
+                    <input
+                      type="text"
+                      class="mono"
+                      style={{ marginTop: '4px', fontSize: '12px' }}
+                      value={rawFmt}
+                      onInput={(e) =>
+                        updateWidget(selected.id, { fmt: (e.target as HTMLInputElement).value })
+                      }
+                    />
+                  )}
+                </div>
+              );
+            })()}
 
             {(selected.type === 'label' || selected.type === 'clock') && (
               <div class="field-2col">
