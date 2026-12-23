@@ -70,6 +70,7 @@ export function EditorTab({
   const [bgMsg, setBgMsg] = useState<string | null>(null);
   const [hostWidth, setHostWidth] = useState<number>(640);
   const canvasHostRef = useRef<HTMLDivElement>(null);
+  const bgFileInputRef = useRef<HTMLInputElement>(null);
   const debounceRef = useRef<number | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const idCounterRef = useRef<number>(0);
@@ -93,6 +94,10 @@ export function EditorTab({
       dragCleanupRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    setCustomSizeMode(false);
+  }, [selectedId]);
 
   useEffect(() => {
     ensureWidgetFontsLoaded(draft.widgets, fonts);
@@ -145,6 +150,7 @@ export function EditorTab({
       await refreshSdBgs();
       setBgFile(null);
       setBgName('');
+      if (bgFileInputRef.current) bgFileInputRef.current.value = '';
       onBgChanged();
       pushDraft({ ...draft, bg: `sd:${res.name}` });
       setBgMsg(`Uploaded "${res.name}" — click Save to ESP32 to persist`);
@@ -496,6 +502,7 @@ export function EditorTab({
               <div class="field" style={{ marginBottom: 0, flex: '1 1 160px' }}>
                 <label>Image File (PNG/JPG/WebP/BMP/GIF)</label>
                 <input
+                  ref={bgFileInputRef}
                   type="file"
                   accept="image/*"
                   disabled={bgBusy}

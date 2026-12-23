@@ -191,7 +191,13 @@ export function ensureWidgetFontsLoaded(
       const pin = getSavedPin();
       if (pin) headers.set('X-Pin', pin);
       const res = await fetch(`/api/fonts/file/${encodeURIComponent(faceKey)}`, { headers });
-      if (!res.ok) return;
+      if (res.status === 401) {
+        notifyUnauthorized();
+        throw new UnauthorizedError();
+      }
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       let styleEl = document.getElementById('esp32-custom-fonts') as HTMLStyleElement | null;
