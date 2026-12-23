@@ -14,7 +14,7 @@ constexpr const char* CONFIG_TMP = "/config.tmp";
 constexpr const char* CONFIG_BAK = "/config.bak";
 constexpr const char* FONTS_DIR = "/fonts";
 constexpr const char* FONT_TMP_PATH = "/fonts/_upload.tmp";
-constexpr uint32_t MAX_FONT_BIN_BYTES = 96U * 1024U;
+constexpr uint32_t MAX_FONT_BIN_BYTES = 160U * 1024U;
 constexpr uint32_t MIN_LITTLEFS_FREE_RESERVE = 32U * 1024U;
 
 bool strip_font_bin_ext(const char* raw_name, char* out, size_t out_len) {

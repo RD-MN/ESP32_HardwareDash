@@ -457,6 +457,12 @@ async fn put_layout(
     Json(layout): Json<Layout>,
 ) -> Result<Json<Layout>, (StatusCode, String)> {
     validate_layout(&layout).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let fonts = state.fonts.clone();
+    let layout_chk = layout.clone();
+    tokio::task::spawn_blocking(move || fonts.prepare_layout(&layout_chk))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let _write_guard = state.config_write_lock.lock().await;
     let mut cfg_to_save = state.config.read().await.clone();
     cfg_to_save.layout = layout.clone();

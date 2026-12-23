@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+pub const MAX_FONT_BIN_BYTES: usize = 160 * 1024;
+
 pub const CURATED_WINDOWS_FONTS: &[&str] = &[
     "Segoe UI",
     "Consolas",
@@ -744,6 +746,14 @@ pub fn encode_lvgl_binfont(
     out.extend_from_slice(b"glyf");
     out.extend_from_slice(&glyf_body);
 
+    if out.len() > MAX_FONT_BIN_BYTES {
+        return Err(format!(
+            "encoded font ({} B) exceeds {} B firmware limit",
+            out.len(),
+            MAX_FONT_BIN_BYTES
+        ));
+    }
+
     Ok(out)
 }
 
@@ -817,8 +827,9 @@ mod tests {
             .expect("at least one system font regular face");
         let bytes = std::fs::read(ttf_path).unwrap();
 
-        for (sz, sb, si) in [(10u8, false, false), (17, true, false), (48, false, true)] {
+        for (sz, sb, si) in [(10u8, false, false), (17, true, false), (48, false, true), (64, true, true)] {
             let bin = encode_lvgl_binfont(&bytes, sz, sb, si).unwrap();
+            assert!(bin.len() <= MAX_FONT_BIN_BYTES);
             validate_lvgl_binfont(&bin);
         }
     }

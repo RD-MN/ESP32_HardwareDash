@@ -95,6 +95,17 @@ fn main() {
     let headless = std::env::args().any(|a| a == "--headless");
     let cfg_path = resolve_config_path();
     let mut cfg_val = load_config(&cfg_path);
+    let _instance_lock = if !headless {
+        match tray::try_acquire_instance_lock() {
+            Some(lock) => Some(lock),
+            None => {
+                tray::open_dashboard_in_browser(cfg_val.port);
+                return;
+            }
+        }
+    } else {
+        None
+    };
     tray::reconcile_startup_task(&cfg_path, &mut cfg_val);
     let allow_lan = cfg_val.lan_enabled
         && cfg_val
