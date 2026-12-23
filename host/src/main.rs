@@ -119,10 +119,12 @@ fn main() {
     let (scr_tx, mut scr_rx) = broadcast::channel::<u8>(16);
     let (shutdown_tx, _) = tokio::sync::watch::channel(false);
 
+    let font_catalog = Arc::new(crate::assets::fonts::FontCatalog::scan_system());
     let state = Arc::new(AppState {
         config_path: cfg_path.clone(),
         config: shared_cfg.clone(),
         config_write_lock: tokio::sync::Mutex::new(()),
+        fonts: font_catalog.clone(),
         snapshot: RwLock::new(SensorSnapshot::default()),
         latest_s1: RwLock::new(HashMap::new()),
         latest_s2: RwLock::new(Vec::new()),
@@ -146,6 +148,7 @@ fn main() {
     let serial_handle = spawn_serial_worker(
         shared_cfg.clone(),
         shared_status.clone(),
+        font_catalog,
         serial_rx,
         scr_tx,
         ws_tx.clone(),

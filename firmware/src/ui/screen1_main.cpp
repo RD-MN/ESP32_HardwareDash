@@ -24,6 +24,31 @@ const lv_font_t* Screen1Main::select_font(int size) {
     return &lv_font_montserrat_12;
 }
 
+const lv_font_t* Screen1Main::resolve_widget_font(const char* font_bin_id, int size) {
+    if (font_bin_id && font_bin_id[0] && is_safe_asset_name(font_bin_id)) {
+        for (uint8_t i = 0; i < loaded_font_count_; ++i) {
+            if (strcmp(loaded_fonts_[i].id, font_bin_id) == 0 && loaded_fonts_[i].font) {
+                return loaded_fonts_[i].font;
+            }
+        }
+        if (loaded_font_count_ < MAX_LOADED_FONTS && storage_ && storage_->font_exists(font_bin_id)) {
+            char path[48];
+            snprintf(path, sizeof(path), "L:/fonts/%s.bin", font_bin_id);
+            lv_binfont_dsc_t dsc{};
+            dsc.path = path;
+            dsc.dynamic_glyph_load = true;
+            lv_font_t* f = lv_binfont_create_ex(&dsc);
+            if (f) {
+                strlcpy(loaded_fonts_[loaded_font_count_].id, font_bin_id, sizeof(loaded_fonts_[0].id));
+                loaded_fonts_[loaded_font_count_].font = f;
+                loaded_font_count_++;
+                return f;
+            }
+        }
+    }
+    return select_font(size);
+}
+
 lv_text_align_t Screen1Main::select_align(const char* align) {
     if (!align) return LV_TEXT_ALIGN_LEFT;
     if (strcmp(align, "center") == 0) return LV_TEXT_ALIGN_CENTER;
@@ -55,6 +80,14 @@ void Screen1Main::clear_widgets() {
         }
     }
     binding_count_ = 0;
+    for (uint8_t i = 0; i < loaded_font_count_; ++i) {
+        if (loaded_fonts_[i].font) {
+            lv_binfont_destroy(loaded_fonts_[i].font);
+            loaded_fonts_[i].font = nullptr;
+            loaded_fonts_[i].id[0] = '\0';
+        }
+    }
+    loaded_font_count_ = 0;
 }
 
 void Screen1Main::invalidate_sd_bg(const char* name_or_null) {
@@ -219,7 +252,7 @@ bool Screen1Main::apply_layout(JsonObjectConst layout_obj) {
             lv_obj_set_pos(b.obj, x, y);
             lv_obj_set_size(b.obj, width, height);
             lv_label_set_text(b.obj, "--:--");
-            lv_obj_set_style_text_font(b.obj, select_font(w["font"] | 36), 0);
+            lv_obj_set_style_text_font(b.obj, resolve_widget_font(w["font_bin"] | "", w["font"] | 36), 0);
             lv_obj_set_style_text_color(b.obj, lv_color_hex(b.base_color), 0);
             lv_obj_set_style_text_align(b.obj, select_align(w["align"] | "right"), 0);
         } else {
@@ -230,7 +263,7 @@ bool Screen1Main::apply_layout(JsonObjectConst layout_obj) {
             lv_obj_set_size(b.obj, width, height);
             lv_label_set_long_mode(b.obj, LV_LABEL_LONG_CLIP);
             lv_label_set_text(b.obj, b.static_text[0] ? b.static_text : "--");
-            lv_obj_set_style_text_font(b.obj, select_font(w["font"] | 14), 0);
+            lv_obj_set_style_text_font(b.obj, resolve_widget_font(w["font_bin"] | "", w["font"] | 14), 0);
             lv_obj_set_style_text_color(b.obj, lv_color_hex(b.base_color), 0);
             lv_obj_set_style_text_align(b.obj, select_align(w["align"] | "left"), 0);
         }

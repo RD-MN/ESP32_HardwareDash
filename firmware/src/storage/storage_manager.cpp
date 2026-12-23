@@ -1,13 +1,34 @@
 #include "storage_manager.h"
+#include "sd_filename.h"
 #include <LittleFS.h>
+#include <stdio.h>
+#include <string.h>
 
 namespace {
+File g_font_tx_file;
 constexpr const char* LAYOUT_PATH = "/layout.json";
 constexpr const char* LAYOUT_TMP = "/layout.tmp";
 constexpr const char* LAYOUT_BAK = "/layout.bak";
 constexpr const char* CONFIG_PATH = "/config.json";
 constexpr const char* CONFIG_TMP = "/config.tmp";
 constexpr const char* CONFIG_BAK = "/config.bak";
+constexpr const char* FONTS_DIR = "/fonts";
+constexpr const char* FONT_TMP_PATH = "/fonts/_upload.tmp";
+constexpr uint32_t MAX_FONT_BIN_BYTES = 96U * 1024U;
+constexpr uint32_t MIN_LITTLEFS_FREE_RESERVE = 32U * 1024U;
+
+bool strip_font_bin_ext(const char* raw_name, char* out, size_t out_len) {
+    if (!raw_name || out_len == 0) return false;
+    const char* base = strrchr(raw_name, '/');
+    base = base ? base + 1 : raw_name;
+    size_t len = strlen(base);
+    if (len <= 4 || strcmp(base + len - 4, ".bin") != 0) return false;
+    size_t stem_len = len - 4;
+    if (stem_len >= out_len) return false;
+    memcpy(out, base, stem_len);
+    out[stem_len] = '\0';
+    return is_safe_asset_name(out);
+}
 
 // Seed layout (v3: obsidian_gold preset, promoted Screen 1 layout)
 constexpr const char* DEFAULT_LAYOUT_JSON = R"JSON({
@@ -152,6 +173,182 @@ bool StorageManager::seed_default_layout(JsonDocument& doc) {
     layout_ver_ = doc["ver"] | 1;
     if (ready_) {
         atomic_write_json(LAYOUT_PATH, LAYOUT_TMP, LAYOUT_BAK, doc);
+    }
+    return true;
+}
+
+bool StorageManager::list_fonts(JsonArray out) {
+    if (!ready_) return false;
+    File dir = LittleFS.open(FONTS_DIR);
+    if (!dir || !dir.isDirectory()) {
+        if (dir) dir.close();
+        return true;
+    }
+
+    File entry = dir.openNextFile();
+    while (entry) {
+        if (!entry.isDirectory()) {
+            char stem[28];
+            if (strip_font_bin_ext(entry.name(), stem, sizeof(stem))) {
+                out.add(stem);
+            }
+        }
+        entry.close();
+        entry = dir.openNextFile();
+    }
+    dir.close();
+    return true;
+}
+
+bool StorageManager::font_exists(const char* id) const {
+    if (!ready_ || !is_safe_asset_name(id)) return false;
+    char path[48];
+    snprintf(path, sizeof(path), "%s/%s.bin", FONTS_DIR, id);
+    return LittleFS.exists(path);
+}
+
+void StorageManager::abort_font_write() {
+    if (g_font_tx_file) {
+        g_font_tx_file.close();
+    }
+    if (ready_ && LittleFS.exists(FONT_TMP_PATH)) {
+        LittleFS.remove(FONT_TMP_PATH);
+    }
+    font_tx_id_[0] = '\0';
+    font_tx_written_ = 0;
+    font_tx_expected_ = 0;
+}
+
+bool StorageManager::begin_font_write(const char* id, uint32_t expected_size, const char*& err_out) {
+    abort_font_write();
+    if (!ready_) {
+        err_out = "littlefs_not_ready";
+        return false;
+    }
+    if (!is_safe_asset_name(id)) {
+        err_out = "bad_font_id";
+        return false;
+    }
+    if (expected_size < 48 || expected_size > MAX_FONT_BIN_BYTES) {
+        err_out = "bad_font_size";
+        return false;
+    }
+    size_t total = LittleFS.totalBytes();
+    size_t used = LittleFS.usedBytes();
+    size_t free_bytes = total > used ? (total - used) : 0;
+    if (free_bytes < static_cast<size_t>(expected_size) + MIN_LITTLEFS_FREE_RESERVE) {
+        err_out = "flash_full";
+        return false;
+    }
+    if (!LittleFS.exists(FONTS_DIR) && !LittleFS.mkdir(FONTS_DIR)) {
+        err_out = "mkdir_fonts_failed";
+        return false;
+    }
+    g_font_tx_file = LittleFS.open(FONT_TMP_PATH, FILE_WRITE);
+    if (!g_font_tx_file) {
+        err_out = "open_tmp_failed";
+        return false;
+    }
+    strlcpy(font_tx_id_, id, sizeof(font_tx_id_));
+    font_tx_written_ = 0;
+    font_tx_expected_ = expected_size;
+    err_out = nullptr;
+    return true;
+}
+
+bool StorageManager::write_font_chunk(uint32_t offset, const uint8_t* data, size_t len, const char*& err_out) {
+    if (!g_font_tx_file || !font_tx_id_[0]) {
+        err_out = "no_active_upload";
+        return false;
+    }
+    if (offset != font_tx_written_) {
+        err_out = "bad_offset";
+        return false;
+    }
+    if (len == 0 || font_tx_written_ + len > font_tx_expected_) {
+        err_out = "overflow";
+        return false;
+    }
+    size_t wrote = g_font_tx_file.write(data, len);
+    if (wrote != len) {
+        abort_font_write();
+        err_out = "write_failed";
+        return false;
+    }
+    font_tx_written_ += static_cast<uint32_t>(wrote);
+    err_out = nullptr;
+    return true;
+}
+
+bool StorageManager::finish_font_write(const char*& err_out) {
+    if (!g_font_tx_file || !font_tx_id_[0]) {
+        err_out = "no_active_upload";
+        return false;
+    }
+    g_font_tx_file.flush();
+    g_font_tx_file.close();
+    if (font_tx_written_ != font_tx_expected_) {
+        abort_font_write();
+        err_out = "size_mismatch";
+        return false;
+    }
+    char target[48];
+    snprintf(target, sizeof(target), "%s/%s.bin", FONTS_DIR, font_tx_id_);
+    if (LittleFS.exists(target) && !LittleFS.remove(target)) {
+        abort_font_write();
+        err_out = "replace_failed";
+        return false;
+    }
+    if (!LittleFS.rename(FONT_TMP_PATH, target)) {
+        abort_font_write();
+        err_out = "rename_failed";
+        return false;
+    }
+    font_tx_id_[0] = '\0';
+    font_tx_written_ = 0;
+    font_tx_expected_ = 0;
+    err_out = nullptr;
+    return true;
+}
+
+bool StorageManager::prune_fonts(JsonArrayConst keep_ids) {
+    if (!ready_) return false;
+    File dir = LittleFS.open(FONTS_DIR);
+    if (!dir || !dir.isDirectory()) {
+        if (dir) dir.close();
+        return true;
+    }
+
+    char to_remove[32][28];
+    uint8_t remove_count = 0;
+    File entry = dir.openNextFile();
+    while (entry && remove_count < 32) {
+        if (!entry.isDirectory()) {
+            char stem[28];
+            if (strip_font_bin_ext(entry.name(), stem, sizeof(stem))) {
+                bool keep = false;
+                for (JsonVariantConst v : keep_ids) {
+                    const char* k = v.as<const char*>();
+                    if (k && strcmp(k, stem) == 0) {
+                        keep = true;
+                        break;
+                    }
+                }
+                if (!keep) {
+                    strlcpy(to_remove[remove_count++], stem, sizeof(to_remove[0]));
+                }
+            }
+        }
+        entry.close();
+        entry = dir.openNextFile();
+    }
+    if (entry) entry.close();
+    dir.close();
+
+    for (uint8_t i = 0; i < remove_count; ++i) {
+        char path[48];
+        snprintf(path, sizeof(path), "%s/%s.bin", FONTS_DIR, to_remove[i]);
+        LittleFS.remove(path);
     }
     return true;
 }

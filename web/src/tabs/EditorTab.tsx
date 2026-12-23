@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { api } from '../api';
+import { api, ensureWidgetFontsLoaded } from '../api';
 import { DisplayCanvas } from '../components/DisplayCanvas';
 import {
   buildFmt,
@@ -8,7 +8,7 @@ import {
   suggestFormatForSensor,
   UNIT_CHIPS,
 } from '../utils/formatBuilder';
-import type { BgItem, BgPreset, FontSize, Layout, Screen3Data, TextAlign, Widget, WidgetType } from '../types';
+import type { BgItem, BgPreset, FontFamilyItem, FontSize, Layout, Screen3Data, TextAlign, Widget, WidgetType } from '../types';
 
 interface Props {
   layout: Layout;
@@ -17,6 +17,7 @@ interface Props {
   s3Data: Screen3Data;
   sparkHistories: Record<string, number[]>;
   knownSensorKeys: string[];
+  fonts: FontFamilyItem[];
   customBgUrl?: string | null;
   sdOk: boolean;
   connected: boolean;
@@ -26,7 +27,7 @@ interface Props {
   onResetLayout: () => Promise<void>;
 }
 
-const FONT_SIZES: FontSize[] = [12, 14, 16, 18, 20, 22, 28, 36];
+const FONT_SIZES: FontSize[] = [12, 14, 16, 18, 20, 22, 24, 28, 32, 36];
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -43,6 +44,7 @@ export function EditorTab({
   s3Data,
   sparkHistories,
   knownSensorKeys,
+  fonts,
   customBgUrl,
   sdOk,
   connected,
@@ -57,6 +59,7 @@ export function EditorTab({
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [showRawFmt, setShowRawFmt] = useState(false);
+  const [customSizeMode, setCustomSizeMode] = useState(false);
   const [sdBgs, setSdBgs] = useState<BgItem[]>([]);
   const [bgFile, setBgFile] = useState<File | null>(null);
   const [bgName, setBgName] = useState('');
@@ -88,6 +91,10 @@ export function EditorTab({
       dragCleanupRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    ensureWidgetFontsLoaded(draft.widgets, fonts);
+  }, [draft.widgets, fonts]);
 
   const refreshSdBgs = async () => {
     try {
@@ -747,36 +754,118 @@ export function EditorTab({
               );
             })()}
 
-            {(selected.type === 'label' || selected.type === 'clock') && (
-              <div class="field-2col">
-                <div class="field">
-                  <label>Font Size</label>
-                  <select
-                    value={selected.font ?? 14}
-                    onChange={(e) =>
-                      updateWidget(selected.id, { font: Number((e.target as HTMLSelectElement).value) as FontSize })
-                    }
-                  >
-                    {FONT_SIZES.map((sz) => (
-                      <option key={sz} value={sz}>{sz} px</option>
-                    ))}
-                  </select>
-                </div>
-                <div class="field">
-                  <label>Align</label>
-                  <select
-                    value={selected.align ?? 'left'}
-                    onChange={(e) =>
-                      updateWidget(selected.id, { align: (e.target as HTMLSelectElement).value as TextAlign })
-                    }
-                  >
-                    <option value="left">Left</option>
-                    <option value="center">Center</option>
-                    <option value="right">Right</option>
-                  </select>
-                </div>
-              </div>
-            )}
+            {(selected.type === 'label' || selected.type === 'clock') && (() => {
+              const curSize = selected.font ?? (selected.type === 'clock' ? 36 : 14);
+              const isCustom = customSizeMode || !FONT_SIZES.includes(curSize);
+              const curatedFonts = fonts.filter((f) => f.curated);
+              const otherFonts = fonts.filter((f) => !f.curated);
+              return (
+                <>
+                  <div class="field">
+                    <label>Font Family</label>
+                    <select
+                      value={selected.font_family ?? 'montserrat'}
+                      onChange={(e) => {
+                        const v = (e.target as HTMLSelectElement).value;
+                        updateWidget(selected.id, {
+                          font_family: v === 'montserrat' ? undefined : v,
+                        });
+                      }}
+                    >
+                      <option value="montserrat">Built-in (Montserrat)</option>
+                      {curatedFonts.length > 0 && (
+                        <optgroup label="Popular Windows Fonts">
+                          {curatedFonts.map((f) => (
+                            <option key={f.id} value={f.id}>{f.name}</option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {otherFonts.length > 0 && (
+                        <optgroup label="All Installed Fonts">
+                          {otherFonts.map((f) => (
+                            <option key={f.id} value={f.id}>{f.name}</option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                  </div>
+                  <div class="field-2col">
+                    <div class="field">
+                      <label>Font Size</label>
+                      <select
+                        value={isCustom ? 'custom' : String(curSize)}
+                        onChange={(e) => {
+                          const v = (e.target as HTMLSelectElement).value;
+                          if (v === 'custom') {
+                            setCustomSizeMode(true);
+                          } else {
+                            setCustomSizeMode(false);
+                            updateWidget(selected.id, { font: Number(v) });
+                          }
+                        }}
+                      >
+                        {FONT_SIZES.map((sz) => (
+                          <option key={sz} value={String(sz)}>{sz} px</option>
+                        ))}
+                        <option value="custom">Custom...</option>
+                      </select>
+                      {isCustom && (
+                        <input
+                          type="number"
+                          min={8}
+                          max={64}
+                          value={curSize}
+                          placeholder="8–64"
+                          onInput={(e) =>
+                            parseNumInput((e.target as HTMLInputElement).value, (n) =>
+                              updateWidget(selected.id, { font: clamp(Math.round(n), 8, 64) })
+                            )
+                          }
+                        />
+                      )}
+                    </div>
+                    <div class="field">
+                      <label>Align &amp; Style</label>
+                      <div class="row" style={{ gap: '6px', flexWrap: 'nowrap' }}>
+                        <select
+                          style={{ flex: '1 1 auto' }}
+                          value={selected.align ?? 'left'}
+                          onChange={(e) =>
+                            updateWidget(selected.id, { align: (e.target as HTMLSelectElement).value as TextAlign })
+                          }
+                        >
+                          <option value="left">Left</option>
+                          <option value="center">Center</option>
+                          <option value="right">Right</option>
+                        </select>
+                        <button
+                          type="button"
+                          title="Bold"
+                          class={`btn ${selected.bold ? 'primary' : ''}`}
+                          style={{ padding: '6px 9px', fontWeight: 800 }}
+                          onClick={() =>
+                            updateWidget(selected.id, { bold: !selected.bold })
+                          }
+                        >
+                          B
+                        </button>
+                        <button
+                          type="button"
+                          title="Italic"
+                          class={`btn ${selected.italic ? 'primary' : ''}`}
+                          style={{ padding: '6px 10px', fontStyle: 'italic' }}
+                          onClick={() =>
+                            updateWidget(selected.id, { italic: !selected.italic })
+                          }
+                        >
+                          I
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
 
             <div class="field-2col">
               <div class="field">

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
-import { api, createWsClient, onUnauthorized, setSavedPin, UnauthorizedError } from './api';
+import { api, createWsClient, ensureWidgetFontsLoaded, onUnauthorized, setSavedPin, UnauthorizedError } from './api';
 import { EditorTab } from './tabs/EditorTab';
 import { LogViewerTab } from './tabs/LogViewerTab';
 import { MirrorTab } from './tabs/MirrorTab';
 import { SensorsTab } from './tabs/SensorsTab';
 import { SettingsTab } from './tabs/SettingsTab';
-import type { AppConfig, DeviceStatus, Layout, PortInfo, Screen3Data, WsEvent } from './types';
+import type { AppConfig, DeviceStatus, FontFamilyItem, Layout, PortInfo, Screen3Data, WsEvent } from './types';
 
 type Tab = 'mirror' | 'sensors' | 'editor' | 'logs' | 'settings';
 
@@ -40,6 +40,7 @@ export function App() {
   const [upHist, setUpHist] = useState<number[]>([]);
   const [customBgUrl, setCustomBgUrl] = useState<string | null>(null);
   const [bgPreviewRev, setBgPreviewRev] = useState(0);
+  const [fonts, setFonts] = useState<FontFamilyItem[]>([]);
   const sparkHistRef = useRef<Record<string, number[]>>(Object.create(null));
   const wsRef = useRef<ReturnType<typeof createWsClient> | null>(null);
 
@@ -86,8 +87,14 @@ export function App() {
 
   const loadBootstrap = useCallback(async () => {
     try {
-      const [cfg, st] = await Promise.all([api.getConfig(), api.status()]);
+      const [cfg, st, fontList] = await Promise.all([
+        api.getConfig(),
+        api.status(),
+        api.listFonts().catch(() => [] as FontFamilyItem[]),
+      ]);
       setConfig(cfg);
+      setFonts(fontList);
+      ensureWidgetFontsLoaded(cfg.layout.widgets, fontList);
       setLayoutRev((r) => r + 1);
       setDevice(st.device);
       setPorts(st.ports);
@@ -303,6 +310,7 @@ export function App() {
               s3Data={s3Data}
               sparkHistories={sparkHistRef.current}
               knownSensorKeys={Object.keys(liveValues)}
+              fonts={fonts}
               customBgUrl={customBgUrl}
               sdOk={device.sd_ok}
               connected={device.connected}

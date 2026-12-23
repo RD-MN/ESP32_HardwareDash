@@ -10,8 +10,22 @@ export interface BgListResponse {
   sd_ok: boolean;
   items: BgItem[];
 }
-export type FontSize = 12 | 14 | 16 | 18 | 20 | 22 | 28 | 36;
+export type FontSize = number;
 export type TextAlign = 'left' | 'center' | 'right';
+
+export interface FontFaces {
+  regular?: string;
+  bold?: string;
+  italic?: string;
+  bold_italic?: string;
+}
+
+export interface FontFamilyItem {
+  id: string;
+  name: string;
+  curated: boolean;
+  faces: FontFaces;
+}
 
 export interface Threshold {
   gt: number;
@@ -29,6 +43,10 @@ export interface Widget {
   text?: string;
   fmt?: string;
   font?: FontSize;
+  font_family?: string;
+  bold?: boolean;
+  italic?: boolean;
+  font_bin?: string;
   align?: TextAlign;
   color?: string;
   track?: string;

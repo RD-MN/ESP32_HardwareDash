@@ -227,6 +227,67 @@ void SerialProtocol::handle_line(const char* line, size_t len, uint32_t now_ms) 
         const char* err_msg = nullptr;
         bool ok = sd_->delete_bg(name, err_msg);
         send_ack("bg_ack", seq, ok, ok ? nullptr : err_msg);
+    } else if (strcmp(t, "font_ls") == 0) {
+        bl_->on_serial_rx(now_ms);
+        JsonDocument out;
+        out["t"] = "font_ls_res";
+        JsonArray ids = out["ids"].to<JsonArray>();
+        storage_->list_fonts(ids);
+        serializeJson(out, Serial);
+        Serial.write('\n');
+    } else if (strcmp(t, "font_put_start") == 0) {
+        uint16_t seq = doc["seq"] | 0;
+        if (!verify_frame_crc(line, len, doc)) {
+            send_ack("font_ack", seq, false, "bad_crc");
+            return;
+        }
+        bl_->on_serial_rx(now_ms);
+        const char* err_msg = nullptr;
+        bool ok = storage_->begin_font_write(doc["id"] | "", doc["size"] | 0U, err_msg);
+        send_ack("font_ack", seq, ok, ok ? nullptr : err_msg);
+    } else if (strcmp(t, "font_put_chunk") == 0) {
+        uint16_t seq = doc["seq"] | 0;
+        if (!verify_frame_crc(line, len, doc)) {
+            send_ack("font_ack", seq, false, "bad_crc");
+            return;
+        }
+        bl_->on_serial_rx(now_ms);
+        const char* b64 = doc["d"] | "";
+        size_t decoded_len = 0;
+        int rc = mbedtls_base64_decode(
+            g_xfer_raw_buf,
+            sizeof(g_xfer_raw_buf),
+            &decoded_len,
+            reinterpret_cast<const unsigned char*>(b64),
+            strlen(b64)
+        );
+        if (rc != 0 || decoded_len == 0) {
+            storage_->abort_font_write();
+            send_ack("font_ack", seq, false, "bad_b64");
+            return;
+        }
+        const char* err_msg = nullptr;
+        bool ok = storage_->write_font_chunk(doc["off"] | 0U, g_xfer_raw_buf, decoded_len, err_msg);
+        send_ack("font_ack", seq, ok, ok ? nullptr : err_msg);
+    } else if (strcmp(t, "font_put_end") == 0) {
+        uint16_t seq = doc["seq"] | 0;
+        if (!verify_frame_crc(line, len, doc)) {
+            send_ack("font_ack", seq, false, "bad_crc");
+            return;
+        }
+        bl_->on_serial_rx(now_ms);
+        const char* err_msg = nullptr;
+        bool ok = storage_->finish_font_write(err_msg);
+        send_ack("font_ack", seq, ok, ok ? nullptr : err_msg);
+    } else if (strcmp(t, "font_prune") == 0) {
+        uint16_t seq = doc["seq"] | 0;
+        if (!verify_frame_crc(line, len, doc)) {
+            send_ack("font_ack", seq, false, "bad_crc");
+            return;
+        }
+        bl_->on_serial_rx(now_ms);
+        bool ok = storage_->prune_fonts(doc["keep"].as<JsonArrayConst>());
+        send_ack("font_ack", seq, ok, ok ? nullptr : "prune_failed");
     }
 }
 

@@ -66,6 +66,14 @@ pub struct Widget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_bin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub align: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -131,8 +139,18 @@ pub fn validate_layout(layout: &Layout) -> Result<(), String> {
             return Err(format!("invalid widget type '{}'", w.widget_type));
         }
         if let Some(f) = w.font {
-            if !matches!(f, 12 | 14 | 16 | 18 | 20 | 22 | 28 | 36) {
-                return Err(format!("unsupported font size {f}"));
+            if !(8..=64).contains(&f) {
+                return Err(format!("unsupported font size {f} (expected 8..=64)"));
+            }
+        }
+        if let Some(ref fam) = w.font_family {
+            if fam.len() > 64 || fam.bytes().any(|b| b.is_ascii_control()) {
+                return Err(format!("widget '{}' invalid font_family", w.id));
+            }
+        }
+        if let Some(ref fid) = w.font_bin {
+            if !crate::assets::bg::is_valid_asset_name(fid) {
+                return Err(format!("widget '{}' invalid font_bin '{fid}'", w.id));
             }
         }
         let x_end = w
@@ -395,6 +413,48 @@ pub struct BgDelMsg<'a> {
     pub t: &'static str,
     pub seq: u16,
     pub name: &'a str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FontLsMsg {
+    pub t: &'static str,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FontLsRes {
+    pub t: String,
+    #[serde(default)]
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FontPutStartMsg<'a> {
+    pub t: &'static str,
+    pub seq: u16,
+    pub id: &'a str,
+    pub size: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FontPutChunkMsg<'a> {
+    pub t: &'static str,
+    pub seq: u16,
+    pub off: usize,
+    pub d: &'a str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FontPutEndMsg<'a> {
+    pub t: &'static str,
+    pub seq: u16,
+    pub id: &'a str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FontPruneMsg<'a> {
+    pub t: &'static str,
+    pub seq: u16,
+    pub keep: &'a [String],
 }
 
 #[derive(Debug, Clone, Deserialize)]

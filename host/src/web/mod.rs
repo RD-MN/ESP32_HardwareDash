@@ -43,6 +43,7 @@ pub struct AppState {
     pub config_path: PathBuf,
     pub config: Arc<RwLock<AppConfig>>,
     pub config_write_lock: tokio::sync::Mutex<()>,
+    pub fonts: Arc<crate::assets::fonts::FontCatalog>,
     pub snapshot: RwLock<SensorSnapshot>,
     pub latest_s1: RwLock<HashMap<String, serde_json::Value>>,
     pub latest_s2: RwLock<Vec<[String; 2]>>,
@@ -74,6 +75,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/backgrounds", get(get_backgrounds).post(post_background).layer(DefaultBodyLimit::max(15 * 1024 * 1024)))
         .route("/api/backgrounds/{name}", delete(delete_background))
         .route("/api/backgrounds/{name}/preview", get(get_background_preview))
+        .route("/api/fonts", get(get_fonts))
+        .route("/api/fonts/file/{face_key}", get(get_font_file))
         .route("/ws", get(ws_handler))
         .layer(middleware::from_fn_with_state(state.clone(), pin_auth_middleware))
         .with_state(state);
@@ -744,6 +747,31 @@ async fn get_background_preview(
     Ok(resp)
 }
 
+async fn get_fonts(
+    State(state): State<Arc<AppState>>,
+) -> Json<Vec<crate::assets::fonts::FontFamilyInfo>> {
+    Json(state.fonts.list().to_vec())
+}
+
+async fn get_font_file(
+    State(state): State<Arc<AppState>>,
+    Path(face_key): Path<String>,
+) -> Result<Response, StatusCode> {
+    let (path, mime) = state.fonts.get_face_file(&face_key).ok_or(StatusCode::NOT_FOUND)?;
+    let bytes = tokio::task::spawn_blocking(move || std::fs::read(path))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let mut resp = bytes.into_response();
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400"));
+    resp.headers_mut()
+        .insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    Ok(resp)
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum WsInbound {
@@ -854,6 +882,7 @@ mod tests {
             config_path: std::env::temp_dir().join("esp32_hwm_test_cfg.json"),
             config: Arc::new(RwLock::new(cfg)),
             config_write_lock: tokio::sync::Mutex::new(()),
+            fonts: Arc::new(crate::assets::fonts::FontCatalog::empty()),
             snapshot: RwLock::new(SensorSnapshot::default()),
             latest_s1: RwLock::new(HashMap::new()),
             latest_s2: RwLock::new(Vec::new()),

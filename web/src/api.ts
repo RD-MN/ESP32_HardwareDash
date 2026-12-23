@@ -1,4 +1,4 @@
-import type { AppConfig, BgListResponse, HardwareNode, Layout, SdFileEntry, StatusResponse } from './types';
+import type { AppConfig, BgListResponse, FontFamilyItem, HardwareNode, Layout, SdFileEntry, StatusResponse } from './types';
 
 const PIN_KEY = 'esp32_hwm_lan_pin';
 
@@ -147,7 +147,70 @@ export const api = {
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
+  listFonts: () => apiFetch<FontFamilyItem[]>('/api/fonts'),
 };
+
+const loadedFontFaces = new Map<string, Promise<void>>();
+
+export function customFontCssName(familyId: string): string {
+  return `esp32f_${familyId}`;
+}
+
+export function ensureWidgetFontsLoaded(
+  widgets: { font_family?: string; bold?: boolean; italic?: boolean }[],
+  catalog: FontFamilyItem[]
+): void {
+  if (!catalog.length) return;
+  const byId = new Map(catalog.map((f) => [f.id, f]));
+  for (const w of widgets) {
+    if (!w.font_family || w.font_family === 'montserrat') continue;
+    const item = byId.get(w.font_family);
+    if (!item) continue;
+    const bold = Boolean(w.bold);
+    const italic = Boolean(w.italic);
+    const chosen: [string | undefined, number, string] =
+      bold && italic && item.faces.bold_italic
+        ? [item.faces.bold_italic, 700, 'italic']
+        : bold && item.faces.bold
+          ? [item.faces.bold, 700, 'normal']
+          : italic && item.faces.italic
+            ? [item.faces.italic, 400, 'italic']
+            : item.faces.regular
+              ? [item.faces.regular, 400, 'normal']
+              : [
+                  item.faces.bold ?? item.faces.italic ?? item.faces.bold_italic,
+                  400,
+                  'normal',
+                ];
+    const [faceKey, weight, style] = chosen;
+    if (!faceKey || loadedFontFaces.has(faceKey)) continue;
+
+    const cssName = customFontCssName(item.id);
+    const p = (async () => {
+      const headers = new Headers({ 'X-Requested-With': 'esp32-hwm' });
+      const pin = getSavedPin();
+      if (pin) headers.set('X-Pin', pin);
+      const res = await fetch(`/api/fonts/file/${encodeURIComponent(faceKey)}`, { headers });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      let styleEl = document.getElementById('esp32-custom-fonts') as HTMLStyleElement | null;
+      if (!styleEl) {
+        styleEl = document.createElement('style');
+        styleEl.id = 'esp32-custom-fonts';
+        document.head.appendChild(styleEl);
+      }
+      styleEl.appendChild(
+        document.createTextNode(
+          `@font-face { font-family: "${cssName}"; src: url("${url}"); font-weight: ${weight}; font-style: ${style}; font-display: swap; }\n`
+        )
+      );
+    })().catch(() => {
+      loadedFontFaces.delete(faceKey);
+    });
+    loadedFontFaces.set(faceKey, p);
+  }
+}
 
 export function createWsClient(
   onMessage: (raw: unknown) => void,
