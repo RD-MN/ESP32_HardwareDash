@@ -1,5 +1,15 @@
-export type BgPreset = 'none' | 'slate' | 'obsidian_gold';
+export type BgPreset = string;
 export type WidgetType = 'label' | 'arc' | 'bar' | 'sparkline' | 'clock' | 'panel';
+
+export interface BgItem {
+  name: string;
+  has_preview: boolean;
+}
+
+export interface BgListResponse {
+  sd_ok: boolean;
+  items: BgItem[];
+}
 export type FontSize = 12 | 14 | 16 | 18 | 20 | 22 | 28 | 36;
 export type TextAlign = 'left' | 'center' | 'right';
 

@@ -11,6 +11,7 @@ interface Props {
   downHistory: number[];
   upHistory: number[];
   sparkHistories: Record<string, number[]>;
+  customBgUrl?: string | null;
   onSwitchScreen?: (id: number) => void;
   // Editor hooks (only active on Screen 1 when passed)
   selectedId?: string | null;
@@ -346,6 +347,7 @@ export function DisplayCanvas({
   downHistory,
   upHistory,
   sparkHistories,
+  customBgUrl,
   onSwitchScreen,
   selectedId,
   gridSnap,
@@ -356,7 +358,9 @@ export function DisplayCanvas({
       ? '/backgrounds/slate.jpg'
       : layout.bg === 'obsidian_gold'
         ? '/backgrounds/obsidian_gold.jpg'
-        : null;
+        : layout.bg.startsWith('sd:')
+          ? (customBgUrl ?? null)
+          : null;
 
   return (
     <div style={{ width: `${320 * scale}px`, height: `${240 * scale}px`, position: 'relative' }}>

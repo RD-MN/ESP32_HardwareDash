@@ -102,7 +102,12 @@ pub fn is_valid_hex_color(s: &str) -> bool {
 }
 
 pub fn validate_layout(layout: &Layout) -> Result<(), String> {
-    if !matches!(layout.bg.as_str(), "none" | "slate" | "obsidian_gold") {
+    let valid_bg = matches!(layout.bg.as_str(), "none" | "slate" | "obsidian_gold")
+        || layout
+            .bg
+            .strip_prefix("sd:")
+            .is_some_and(crate::assets::bg::is_valid_asset_name);
+    if !valid_bg {
         return Err(format!("unsupported background preset '{}'", layout.bg));
     }
     if !is_valid_hex_color(&layout.bg_color) {
@@ -347,6 +352,49 @@ pub struct SdChunkMsg {
     pub off: u64,
     pub d: String,
     pub crc: u8,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BgLsMsg {
+    pub t: &'static str,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BgLsRes {
+    pub t: String,
+    pub sd: bool,
+    #[serde(default)]
+    pub items: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BgPutStartMsg<'a> {
+    pub t: &'static str,
+    pub seq: u16,
+    pub name: &'a str,
+    pub size: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BgPutChunkMsg<'a> {
+    pub t: &'static str,
+    pub seq: u16,
+    pub off: usize,
+    pub d: &'a str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BgPutEndMsg<'a> {
+    pub t: &'static str,
+    pub seq: u16,
+    pub name: &'a str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BgDelMsg<'a> {
+    pub t: &'static str,
+    pub seq: u16,
+    pub name: &'a str,
 }
 
 #[derive(Debug, Clone, Deserialize)]

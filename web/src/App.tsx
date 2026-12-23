@@ -38,8 +38,51 @@ export function App() {
   const [s3Data, setS3Data] = useState<Screen3Data>(EMPTY_S3);
   const [downHist, setDownHist] = useState<number[]>([]);
   const [upHist, setUpHist] = useState<number[]>([]);
+  const [customBgUrl, setCustomBgUrl] = useState<string | null>(null);
+  const [bgPreviewRev, setBgPreviewRev] = useState(0);
   const sparkHistRef = useRef<Record<string, number[]>>(Object.create(null));
   const wsRef = useRef<ReturnType<typeof createWsClient> | null>(null);
+
+  const activeBg = config?.layout.bg ?? '';
+  useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+    if (!activeBg.startsWith('sd:') || needPin) {
+      setCustomBgUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      return;
+    }
+    const name = activeBg.slice(3);
+    api
+      .fetchBackgroundPreviewUrl(name)
+      .then((url) => {
+        if (!active) {
+          if (url) URL.revokeObjectURL(url);
+          return;
+        }
+        createdUrl = url;
+        setCustomBgUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return url;
+        });
+      })
+      .catch(() => {
+        if (active) {
+          setCustomBgUrl((prev) => {
+            if (prev) URL.revokeObjectURL(prev);
+            return null;
+          });
+        }
+      });
+    return () => {
+      active = false;
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
+  }, [activeBg, needPin, bgPreviewRev]);
 
   const loadBootstrap = useCallback(async () => {
     try {
@@ -240,6 +283,7 @@ export function App() {
               downHistory={downHist}
               upHistory={upHist}
               sparkHistories={sparkHistRef.current}
+              customBgUrl={customBgUrl}
               onSwitchScreen={handleSwitchScreen}
             />
           )}
@@ -259,6 +303,10 @@ export function App() {
               s3Data={s3Data}
               sparkHistories={sparkHistRef.current}
               knownSensorKeys={Object.keys(liveValues)}
+              customBgUrl={customBgUrl}
+              sdOk={device.sd_ok}
+              connected={device.connected}
+              onBgChanged={() => setBgPreviewRev((r) => r + 1)}
               onLivePreview={handleLivePreview}
               onSaveLayout={handleSaveLayout}
               onResetLayout={handleResetLayout}

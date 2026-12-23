@@ -1,6 +1,9 @@
 #include "screen1_main.h"
 #include "screen1_format.h"
 #include "../assets/backgrounds.h"
+#include "../storage/sd_filename.h"
+#include "../storage/sd_logger.h"
+#include "../storage/storage_manager.h"
 #include <cmath>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,6 +57,19 @@ void Screen1Main::clear_widgets() {
     binding_count_ = 0;
 }
 
+void Screen1Main::invalidate_sd_bg(const char* name_or_null) {
+    if (!active_sd_bg_[0]) return;
+    if (name_or_null == nullptr || strcmp(active_sd_bg_, name_or_null) == 0) {
+        if (bg_img_) {
+            lv_image_set_src(bg_img_, nullptr);
+            lv_obj_set_hidden(bg_img_, true);
+        }
+        active_sd_bg_[0] = '\0';
+        sd_bg_path_[0] = '\0';
+        lv_image_cache_drop(nullptr);
+    }
+}
+
 bool Screen1Main::apply_layout(JsonObjectConst layout_obj) {
     if (!screen_ || layout_obj.isNull()) return false;
     JsonArrayConst widgets = layout_obj["widgets"].as<JsonArrayConst>();
@@ -61,10 +77,11 @@ bool Screen1Main::apply_layout(JsonObjectConst layout_obj) {
 
     clear_widgets();
 
-    // Background preset or solid color
+    // Background preset, SD card .bin, or solid color
     const char* bg = layout_obj["bg"] | "slate";
     uint32_t bg_col = parse_hex_color(layout_obj["bg_color"] | "#0F1115", 0x0F1115);
     lv_obj_set_style_bg_color(screen_, lv_color_hex(bg_col), 0);
+    active_sd_bg_[0] = '\0';
 
     if (strcmp(bg, "slate") == 0) {
         lv_image_set_src(bg_img_, &bg_slate);
@@ -72,7 +89,15 @@ bool Screen1Main::apply_layout(JsonObjectConst layout_obj) {
     } else if (strcmp(bg, "obsidian_gold") == 0) {
         lv_image_set_src(bg_img_, &bg_obsidian_gold);
         lv_obj_set_hidden(bg_img_, false);
+    } else if (strncmp(bg, "sd:", 3) == 0 && sd_ && sd_->bg_exists(bg + 3)) {
+        const char* name = bg + 3;
+        snprintf(sd_bg_path_, sizeof(sd_bg_path_), "S:/bg/%s.bin", name);
+        strlcpy(active_sd_bg_, name, sizeof(active_sd_bg_));
+        lv_image_cache_drop(sd_bg_path_);
+        lv_image_set_src(bg_img_, sd_bg_path_);
+        lv_obj_set_hidden(bg_img_, false);
     } else {
+        lv_image_set_src(bg_img_, nullptr);
         lv_obj_set_hidden(bg_img_, true);
     }
     lv_obj_move_background(bg_img_);

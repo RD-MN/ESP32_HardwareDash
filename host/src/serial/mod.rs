@@ -1,8 +1,8 @@
 use crate::config::AppConfig;
 use crate::protocol::{
-    crc8_maxim, frame_with_crc, AckMsg, CfgSetMsg, HelloAck, HelloMsg, Layout, LayoutResetMsg,
-    LayoutSetMsg, ScrMsg, SdChunkMsg, SdFileEntry, SdGetMsg, SdLsMsg, SdLsRes, SdWipeMsg,
-    PROTO_VERSION,
+    crc8_maxim, frame_with_crc, AckMsg, BgDelMsg, BgLsMsg, BgLsRes, BgPutChunkMsg, BgPutEndMsg,
+    BgPutStartMsg, CfgSetMsg, HelloAck, HelloMsg, Layout, LayoutResetMsg, LayoutSetMsg, ScrMsg,
+    SdChunkMsg, SdFileEntry, SdGetMsg, SdLsMsg, SdLsRes, SdWipeMsg, PROTO_VERSION,
 };
 use base64::Engine;
 use chrono::Local;
@@ -42,6 +42,16 @@ pub enum SerialCommand {
         reply: oneshot::Sender<Result<Vec<u8>, String>>,
     },
     WipeSd(oneshot::Sender<Result<(), String>>),
+    ListSdBackgrounds(oneshot::Sender<Result<(bool, Vec<String>), String>>),
+    UploadSdBackground {
+        name: String,
+        bin: Vec<u8>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    DeleteSdBackground {
+        name: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     Reconnect,
 }
 
@@ -604,6 +614,49 @@ pub fn spawn_serial_worker(
                                 }
                             }
                         }
+                        SerialCommand::ListSdBackgrounds(reply) => {
+                            match exec_bg_ls(&mut port, &mut reader, &status, &on_screen_from_device) {
+                                Ok(res) => {
+                                    if let Ok((sd_ok, _)) = &res {
+                                        let mut st = status.blocking_write();
+                                        if st.sd_ok != *sd_ok {
+                                            st.sd_ok = *sd_ok;
+                                            let _ = ws_tx.send(crate::web::WsEvent::Status(st.clone()));
+                                        }
+                                    }
+                                    let _ = reply.send(res);
+                                }
+                                Err(io_err) => {
+                                    broken = true;
+                                    let _ = reply.send(Err(io_err));
+                                    break;
+                                }
+                            }
+                        }
+                        SerialCommand::UploadSdBackground { name, bin, reply } => {
+                            match exec_bg_upload(&mut port, &mut reader, &name, &bin, &mut seq, &status, &on_screen_from_device) {
+                                Ok(res) => {
+                                    let _ = reply.send(res);
+                                }
+                                Err(io_err) => {
+                                    broken = true;
+                                    let _ = reply.send(Err(io_err));
+                                    break;
+                                }
+                            }
+                        }
+                        SerialCommand::DeleteSdBackground { name, reply } => {
+                            match exec_bg_delete(&mut port, &mut reader, &name, &mut seq, &status, &on_screen_from_device) {
+                                Ok(res) => {
+                                    let _ = reply.send(res);
+                                }
+                                Err(io_err) => {
+                                    broken = true;
+                                    let _ = reply.send(Err(io_err));
+                                    break;
+                                }
+                            }
+                        }
                         SerialCommand::Reconnect => {
                             broken = true;
                             break;
@@ -800,6 +853,152 @@ fn exec_sd_wipe(
         }
     }
     Err("sd_wipe timeout".into())
+}
+
+const UPLOAD_CHUNK_BYTES: usize = 1024;
+
+fn await_ack(
+    reader: &mut BufReader<Box<dyn SerialPort>>,
+    expected_t: &str,
+    expected_seq: u16,
+    timeout: Duration,
+    status: &Arc<RwLock<DeviceStatus>>,
+    on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
+) -> Result<Result<(), String>, String> {
+    let deadline = Instant::now() + timeout;
+    let mut line = String::new();
+    while Instant::now() < deadline {
+        match read_line_bounded(reader, &mut line, MAX_SERIAL_LINE_BYTES) {
+            Ok(0) => return Err("serial closed".into()),
+            Ok(_) => {
+                let trimmed = line.trim();
+                if let Ok(ack) = serde_json::from_str::<AckMsg>(trimmed) {
+                    if ack.t == expected_t && ack.seq == expected_seq {
+                        if ack.ok {
+                            return Ok(Ok(()));
+                        }
+                        return Ok(Err(ack.err.unwrap_or_else(|| format!("{expected_t}_failed"))));
+                    }
+                } else {
+                    handle_inbound_scr(trimmed, status, on_screen_from_device);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(Err(format!("{expected_t} timeout")))
+}
+
+fn exec_bg_ls(
+    port: &mut Box<dyn SerialPort>,
+    reader: &mut BufReader<Box<dyn SerialPort>>,
+    status: &Arc<RwLock<DeviceStatus>>,
+    on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
+) -> Result<Result<(bool, Vec<String>), String>, String> {
+    let req = serde_json::to_string(&BgLsMsg { t: "bg_ls" }).map_err(|e| e.to_string())?;
+    writeln!(port, "{req}").map_err(|e| e.to_string())?;
+    port.flush().map_err(|e| e.to_string())?;
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut line = String::new();
+    while Instant::now() < deadline {
+        match read_line_bounded(reader, &mut line, MAX_SERIAL_LINE_BYTES) {
+            Ok(0) => return Err("serial closed".into()),
+            Ok(_) => {
+                let trimmed = line.trim();
+                if let Ok(res) = serde_json::from_str::<BgLsRes>(trimmed) {
+                    if res.t == "bg_ls_res" {
+                        return Ok(Ok((res.sd, res.items)));
+                    }
+                } else {
+                    handle_inbound_scr(trimmed, status, on_screen_from_device);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(Err("bg_ls timeout".into()))
+}
+
+fn exec_bg_upload(
+    port: &mut Box<dyn SerialPort>,
+    reader: &mut BufReader<Box<dyn SerialPort>>,
+    name: &str,
+    bin: &[u8],
+    seq: &mut u16,
+    status: &Arc<RwLock<DeviceStatus>>,
+    on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
+) -> Result<Result<(), String>, String> {
+    *seq = seq.wrapping_add(1);
+    let start = frame_with_crc(&BgPutStartMsg {
+        t: "bg_put_start",
+        seq: *seq,
+        name,
+        size: bin.len(),
+    })
+    .map_err(|e| e.to_string())?;
+    writeln!(port, "{start}").map_err(|e| e.to_string())?;
+    port.flush().map_err(|e| e.to_string())?;
+    match await_ack(reader, "bg_ack", *seq, Duration::from_secs(3), status, on_screen_from_device)? {
+        Ok(()) => {}
+        Err(e) => return Ok(Err(e)),
+    }
+
+    let mut off = 0usize;
+    while off < bin.len() {
+        let end = (off + UPLOAD_CHUNK_BYTES).min(bin.len());
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bin[off..end]);
+        *seq = seq.wrapping_add(1);
+        let chunk = frame_with_crc(&BgPutChunkMsg {
+            t: "bg_put_chunk",
+            seq: *seq,
+            off,
+            d: &b64,
+        })
+        .map_err(|e| e.to_string())?;
+        writeln!(port, "{chunk}").map_err(|e| e.to_string())?;
+        port.flush().map_err(|e| e.to_string())?;
+        match await_ack(reader, "bg_ack", *seq, Duration::from_secs(3), status, on_screen_from_device)? {
+            Ok(()) => {}
+            Err(e) => return Ok(Err(e)),
+        }
+        off = end;
+    }
+
+    *seq = seq.wrapping_add(1);
+    let fin = frame_with_crc(&BgPutEndMsg {
+        t: "bg_put_end",
+        seq: *seq,
+        name,
+    })
+    .map_err(|e| e.to_string())?;
+    writeln!(port, "{fin}").map_err(|e| e.to_string())?;
+    port.flush().map_err(|e| e.to_string())?;
+    await_ack(reader, "bg_ack", *seq, Duration::from_secs(3), status, on_screen_from_device)
+}
+
+fn exec_bg_delete(
+    port: &mut Box<dyn SerialPort>,
+    reader: &mut BufReader<Box<dyn SerialPort>>,
+    name: &str,
+    seq: &mut u16,
+    status: &Arc<RwLock<DeviceStatus>>,
+    on_screen_from_device: &tokio::sync::broadcast::Sender<u8>,
+) -> Result<Result<(), String>, String> {
+    *seq = seq.wrapping_add(1);
+    let req = frame_with_crc(&BgDelMsg {
+        t: "bg_del",
+        seq: *seq,
+        name,
+    })
+    .map_err(|e| e.to_string())?;
+    writeln!(port, "{req}").map_err(|e| e.to_string())?;
+    port.flush().map_err(|e| e.to_string())?;
+    await_ack(reader, "bg_ack", *seq, Duration::from_secs(3), status, on_screen_from_device)
 }
 
 #[cfg(test)]

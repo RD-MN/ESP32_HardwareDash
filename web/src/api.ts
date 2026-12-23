@@ -1,4 +1,4 @@
-import type { AppConfig, HardwareNode, Layout, SdFileEntry, StatusResponse } from './types';
+import type { AppConfig, BgListResponse, HardwareNode, Layout, SdFileEntry, StatusResponse } from './types';
 
 const PIN_KEY = 'esp32_hwm_lan_pin';
 
@@ -103,6 +103,27 @@ export const api = {
     return res.text();
   },
   sdWipe: () => apiFetch<{ ok: boolean }>('/api/sd/wipe', { method: 'POST' }),
+  listBackgrounds: () => apiFetch<BgListResponse>('/api/backgrounds'),
+  uploadBackground: (payload: { name: string; fit: 'cover' | 'contain'; bg_color: string; data_b64: string }) =>
+    apiFetch<{ ok: boolean; name: string }>('/api/backgrounds', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteBackground: (name: string) =>
+    apiFetch<{ ok: boolean }>(`/api/backgrounds/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  fetchBackgroundPreviewUrl: async (name: string): Promise<string | null> => {
+    const headers = new Headers({ 'X-Requested-With': 'esp32-hwm' });
+    const pin = getSavedPin();
+    if (pin) headers.set('X-Pin', pin);
+    const res = await fetch(`/api/backgrounds/${encodeURIComponent(name)}/preview`, { headers });
+    if (res.status === 401) {
+      notifyUnauthorized();
+      throw new UnauthorizedError();
+    }
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return URL.createObjectURL(blob);
+  },
   sdDownloadFile: async (name: string): Promise<void> => {
     const headers = new Headers({ 'X-Requested-With': 'esp32-hwm' });
     const pin = getSavedPin();

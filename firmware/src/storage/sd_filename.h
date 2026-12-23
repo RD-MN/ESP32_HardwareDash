@@ -39,4 +39,16 @@ inline bool parse_sd_chunk_index(const char* name, uint32_t& idx_out) {
     return true;
 }
 
+inline bool is_safe_asset_name(const char* name) {
+    if (!name || !name[0]) return false;
+    size_t len = strlen(name);
+    if (len > 24) return false;
+    for (size_t i = 0; i < len; ++i) {
+        char c = name[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
 #endif // SD_FILENAME_H

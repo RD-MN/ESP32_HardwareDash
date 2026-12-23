@@ -6,12 +6,13 @@ use crate::protocol::{
 use crate::sensor::{HardwareNode, SensorSnapshot};
 use crate::serial::{list_available_ports, DeviceStatus, PortInfo, SerialCommand};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use base64::Engine;
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -70,6 +71,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/sd/logs", get(get_sd_logs))
         .route("/api/sd/logs/{name}", get(get_sd_log_file))
         .route("/api/sd/wipe", post(post_sd_wipe))
+        .route("/api/backgrounds", get(get_backgrounds).post(post_background).layer(DefaultBodyLimit::max(15 * 1024 * 1024)))
+        .route("/api/backgrounds/{name}", delete(delete_background))
+        .route("/api/backgrounds/{name}/preview", get(get_background_preview))
         .route("/ws", get(ws_handler))
         .layer(middleware::from_fn_with_state(state.clone(), pin_auth_middleware))
         .with_state(state);
@@ -586,6 +590,158 @@ async fn post_sd_wipe(
         Ok(Err(e)) => Err((StatusCode::BAD_GATEWAY, e)),
         Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
     }
+}
+
+#[derive(Serialize)]
+struct BgItem {
+    name: String,
+    has_preview: bool,
+}
+
+#[derive(Serialize)]
+struct BgListResponse {
+    sd_ok: bool,
+    items: Vec<BgItem>,
+}
+
+async fn get_backgrounds(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<BgListResponse>, (StatusCode, String)> {
+    let cache = crate::assets::bg::bg_cache_dir(&state.config_path);
+    let connected = state.device_status.read().await.connected;
+    if !connected {
+        return Ok(Json(BgListResponse {
+            sd_ok: false,
+            items: Vec::new(),
+        }));
+    }
+    let (tx, rx) = oneshot::channel();
+    state
+        .serial_tx
+        .send(SerialCommand::ListSdBackgrounds(tx))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match rx.await {
+        Ok(Ok((sd_ok, names))) => {
+            let items = names
+                .into_iter()
+                .map(|name| {
+                    let has_preview = cache.join(format!("{name}.png")).exists();
+                    BgItem { name, has_preview }
+                })
+                .collect();
+            Ok(Json(BgListResponse { sd_ok, items }))
+        }
+        Ok(Err(e)) => Err((StatusCode::BAD_GATEWAY, e)),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+    }
+}
+
+#[derive(Deserialize)]
+struct BgUploadReq {
+    name: String,
+    fit: Option<String>,
+    bg_color: Option<String>,
+    data_b64: String,
+}
+
+async fn post_background(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<BgUploadReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let name = crate::assets::bg::sanitize_bg_name(&req.name)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let fit = match req.fit.as_deref() {
+        Some("contain") => "contain".to_string(),
+        _ => "cover".to_string(),
+    };
+    let fill = req
+        .bg_color
+        .clone()
+        .unwrap_or_else(|| "#0F1115".to_string());
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(req.data_b64.trim())
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid base64: {e}")))?;
+
+    let (bin, png) = tokio::task::spawn_blocking(move || {
+        crate::assets::bg::convert_image_to_lvgl_bg(&raw, &fit, &fill)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    let (tx, rx) = oneshot::channel();
+    state
+        .serial_tx
+        .send(SerialCommand::UploadSdBackground {
+            name: name.clone(),
+            bin,
+            reply: tx,
+        })
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match rx.await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err((StatusCode::BAD_GATEWAY, e)),
+        Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+    }
+
+    let cache = crate::assets::bg::bg_cache_dir(&state.config_path);
+    let preview_path = cache.join(format!("{name}.png"));
+    let _ = tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&cache)?;
+        std::fs::write(&preview_path, &png)
+    })
+    .await;
+
+    Ok(Json(serde_json::json!({ "ok": true, "name": name })))
+}
+
+async fn delete_background(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if !crate::assets::bg::is_valid_asset_name(&name) {
+        return Err((StatusCode::BAD_REQUEST, "invalid background name".into()));
+    }
+    let (tx, rx) = oneshot::channel();
+    state
+        .serial_tx
+        .send(SerialCommand::DeleteSdBackground {
+            name: name.clone(),
+            reply: tx,
+        })
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match rx.await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err((StatusCode::BAD_GATEWAY, e)),
+        Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+    }
+
+    let preview_path = crate::assets::bg::bg_cache_dir(&state.config_path).join(format!("{name}.png"));
+    let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(preview_path)).await;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn get_background_preview(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> Result<Response, StatusCode> {
+    if !crate::assets::bg::is_valid_asset_name(&name) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let preview_path = crate::assets::bg::bg_cache_dir(&state.config_path).join(format!("{name}.png"));
+    let bytes = tokio::task::spawn_blocking(move || std::fs::read(preview_path))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let mut resp = bytes.into_response();
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    resp.headers_mut()
+        .insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    Ok(resp)
 }
 
 #[derive(Deserialize)]

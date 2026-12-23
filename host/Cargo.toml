@@ -8,7 +8,7 @@ axum = { version = "0.8", features = ["ws", "json"] }
 base64 = "0.22"
 chrono = "0.4"
 dirs = "6"
-image = { version = "0.25", default-features = false, features = ["ico"] }
+image = { version = "0.25", default-features = false, features = ["ico", "png", "jpeg", "webp", "bmp", "gif"] }
 mime_guess = "2"
 rust-embed = "8"
 serde = { version = "1", features = ["derive"] }

@@ -6,10 +6,18 @@
 #include <lvgl.h>
 #include <stdint.h>
 
+class SdRingLogger;
+class StorageManager;
+
 class Screen1Main {
 public:
+    void set_storage(SdRingLogger* sd, StorageManager* storage) {
+        sd_ = sd;
+        storage_ = storage;
+    }
     lv_obj_t* init();
     bool apply_layout(JsonObjectConst layout_obj);
+    void invalidate_sd_bg(const char* name_or_null);
     void update_telemetry(JsonObjectConst s1_data);
     void update_clock(uint8_t hour, uint8_t minute);
 
@@ -33,8 +41,12 @@ private:
         Threshold thresholds[3]{};
     };
 
+    SdRingLogger* sd_ = nullptr;
+    StorageManager* storage_ = nullptr;
     lv_obj_t* screen_ = nullptr;
     lv_obj_t* bg_img_ = nullptr;
+    char sd_bg_path_[48]{};
+    char active_sd_bg_[28]{};
     WidgetBinding bindings_[MAX_S1_WIDGETS]{};
     uint8_t binding_count_ = 0;
     uint8_t last_hour_ = 255;
