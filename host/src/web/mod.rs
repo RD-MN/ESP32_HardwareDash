@@ -579,6 +579,39 @@ async fn get_sd_log_file(
     Ok(resp)
 }
 
+async fn reset_active_sd_bg_if_matching(
+    state: &Arc<AppState>,
+    deleted_name: Option<&str>,
+) -> Result<Option<Layout>, (StatusCode, String)> {
+    let _write_guard = state.config_write_lock.lock().await;
+    let matches = {
+        let cur = state.config.read().await;
+        match cur.layout.bg.strip_prefix("sd:") {
+            Some(active) => deleted_name.is_none_or(|n| active == n),
+            None => false,
+        }
+    };
+    if !matches {
+        return Ok(None);
+    }
+
+    let mut cfg_to_save = state.config.read().await.clone();
+    cfg_to_save.layout.bg = "obsidian_gold".into();
+    cfg_to_save.layout.ver = cfg_to_save.layout.ver.saturating_add(1);
+    let updated_layout = cfg_to_save.layout.clone();
+    let cfg_path = state.config_path.clone();
+    tokio::task::spawn_blocking(move || save_config(&cfg_path, &cfg_to_save))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state.config.write().await.layout = updated_layout.clone();
+    let _ = state
+        .serial_tx
+        .send(SerialCommand::PushLayout(updated_layout.clone()))
+        .await;
+    Ok(Some(updated_layout))
+}
+
 async fn post_sd_wipe(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
@@ -589,7 +622,22 @@ async fn post_sd_wipe(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     match rx.await {
-        Ok(Ok(())) => Ok(Json(serde_json::json!({ "ok": true }))),
+        Ok(Ok(())) => {
+            let cache = crate::assets::bg::bg_cache_dir(&state.config_path);
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(rd) = std::fs::read_dir(&cache) {
+                    for entry in rd.flatten() {
+                        let p = entry.path();
+                        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+                            let _ = std::fs::remove_file(p);
+                        }
+                    }
+                }
+            })
+            .await;
+            let layout = reset_active_sd_bg_if_matching(&state, None).await?;
+            Ok(Json(serde_json::json!({ "ok": true, "layout": layout })))
+        }
         Ok(Err(e)) => Err((StatusCode::BAD_GATEWAY, e)),
         Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
     }
@@ -724,7 +772,8 @@ async fn delete_background(
 
     let preview_path = crate::assets::bg::bg_cache_dir(&state.config_path).join(format!("{name}.png"));
     let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(preview_path)).await;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    let layout = reset_active_sd_bg_if_matching(&state, Some(&name)).await?;
+    Ok(Json(serde_json::json!({ "ok": true, "layout": layout })))
 }
 
 async fn get_background_preview(
@@ -1097,5 +1146,108 @@ mod tests {
         assert_eq!(content_type_for_sd_file("events.log"), "text/plain; charset=utf-8");
         assert_eq!(content_type_for_sd_file("events.prev.log"), "text/plain; charset=utf-8");
         assert_eq!(content_type_for_sd_file("log_000001.csv"), "text/csv; charset=utf-8");
+    }
+
+    #[tokio::test]
+    async fn sd_wipe_and_delete_bg_clear_cache_and_reset_active_sd_layout() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("esp32_hwm_sd_sync_{uniq}"));
+        let cfg_path = dir.join("config.json");
+        let cache = dir.join("backgrounds");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("wave.png"), b"png1").unwrap();
+        std::fs::write(cache.join("grid.png"), b"png2").unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.layout.bg = "sd:wave".into();
+        let (serial_tx, mut serial_rx) = mpsc::channel(8);
+        let (ws_tx, _) = broadcast::channel(8);
+        let (shutdown_tx, _) = tokio::sync::watch::channel(false);
+        let state = Arc::new(AppState {
+            config_path: cfg_path.clone(),
+            config: Arc::new(RwLock::new(cfg)),
+            config_write_lock: tokio::sync::Mutex::new(()),
+            fonts: Arc::new(crate::assets::fonts::FontCatalog::empty()),
+            snapshot: RwLock::new(SensorSnapshot::default()),
+            latest_s1: RwLock::new(HashMap::new()),
+            latest_s2: RwLock::new(Vec::new()),
+            latest_s3: RwLock::new(Screen3Data {
+                nic: "NIC".into(),
+                down: 0,
+                up: 0,
+                down_pk: 0,
+                up_pk: 0,
+                unit: "Mbps".into(),
+            }),
+            nics_available: RwLock::new(Vec::new()),
+            device_status: Arc::new(RwLock::new(DeviceStatus::default())),
+            serial_tx,
+            ws_tx,
+            all_sensors_subs: AtomicUsize::new(0),
+            pin_failures: Mutex::new(HashMap::new()),
+            shutdown_tx,
+        });
+
+        let responder = tokio::spawn(async move {
+            while let Some(cmd) = serial_rx.recv().await {
+                match cmd {
+                    SerialCommand::DeleteSdBackground { reply, .. } => {
+                        let _ = reply.send(Ok(()));
+                    }
+                    SerialCommand::WipeSd(reply) => {
+                        let _ = reply.send(Ok(()));
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let app = build_router(state.clone());
+
+        // Deleting an unrelated background keeps sd:wave active
+        let del_other = Request::builder()
+            .method("DELETE")
+            .uri("/api/backgrounds/grid")
+            .header("x-requested-with", "esp32-hwm")
+            .body(Body::empty())
+            .unwrap();
+        let r1 = app.clone().oneshot(del_other).await.unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        assert!(!cache.join("grid.png").exists());
+        assert_eq!(state.config.read().await.layout.bg, "sd:wave");
+
+        // Deleting the active background resets layout.bg to obsidian_gold and saves config.json
+        let del_active = Request::builder()
+            .method("DELETE")
+            .uri("/api/backgrounds/wave")
+            .header("x-requested-with", "esp32-hwm")
+            .body(Body::empty())
+            .unwrap();
+        let r2 = app.clone().oneshot(del_active).await.unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
+        assert_eq!(state.config.read().await.layout.bg, "obsidian_gold");
+        assert_eq!(crate::config::load_config(&cfg_path).layout.bg, "obsidian_gold");
+
+        // Re-set sd:custom and wipe SD -> removes cached PNGs and resets active layout
+        state.config.write().await.layout.bg = "sd:custom".into();
+        std::fs::write(cache.join("custom.png"), b"png3").unwrap();
+        let wipe_req = Request::builder()
+            .method("POST")
+            .uri("/api/sd/wipe")
+            .header("x-requested-with", "esp32-hwm")
+            .body(Body::empty())
+            .unwrap();
+        let r3 = app.oneshot(wipe_req).await.unwrap();
+        assert_eq!(r3.status(), StatusCode::OK);
+        assert!(!cache.join("custom.png").exists());
+        assert_eq!(state.config.read().await.layout.bg, "obsidian_gold");
+        assert_eq!(crate::config::load_config(&cfg_path).layout.bg, "obsidian_gold");
+
+        drop(state);
+        let _ = responder.await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

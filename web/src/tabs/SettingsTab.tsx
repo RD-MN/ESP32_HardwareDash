@@ -7,9 +7,10 @@ interface Props {
   ports: PortInfo[];
   nics: string[];
   onSaveConfig: (cfg: AppConfig) => Promise<void>;
+  onSdWiped: (layout?: AppConfig['layout'] | null) => void;
 }
 
-export function SettingsTab({ config, ports, nics, onSaveConfig }: Props) {
+export function SettingsTab({ config, ports, nics, onSaveConfig, onSdWiped }: Props) {
   const [draft, setDraft] = useState<AppConfig>(config);
   const [logs, setLogs] = useState<SdFileEntry[]>([]);
   const [logsErr, setLogsErr] = useState<string | null>(null);
@@ -79,7 +80,8 @@ export function SettingsTab({ config, ports, nics, onSaveConfig }: Props) {
     setLogsErr(null);
     setLogsMsg(null);
     try {
-      await api.sdWipe();
+      const res = await api.sdWipe();
+      onSdWiped(res.layout);
       setLogsMsg('SD card wiped and fresh logs initialized');
       try {
         setLogs(await api.sdLogs());

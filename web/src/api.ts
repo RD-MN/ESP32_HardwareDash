@@ -102,7 +102,7 @@ export const api = {
     }
     return res.text();
   },
-  sdWipe: () => apiFetch<{ ok: boolean }>('/api/sd/wipe', { method: 'POST' }),
+  sdWipe: () => apiFetch<{ ok: boolean; layout?: Layout | null }>('/api/sd/wipe', { method: 'POST' }),
   listBackgrounds: () => apiFetch<BgListResponse>('/api/backgrounds'),
   uploadBackground: (payload: { name: string; fit: 'cover' | 'contain'; bg_color: string; data_b64: string }) =>
     apiFetch<{ ok: boolean; name: string }>('/api/backgrounds', {
@@ -110,7 +110,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   deleteBackground: (name: string) =>
-    apiFetch<{ ok: boolean }>(`/api/backgrounds/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+    apiFetch<{ ok: boolean; layout?: Layout | null }>(`/api/backgrounds/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   fetchBackgroundPreviewUrl: async (name: string): Promise<string | null> => {
     const headers = new Headers({ 'X-Requested-With': 'esp32-hwm' });
     const pin = getSavedPin();

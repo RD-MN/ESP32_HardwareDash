@@ -22,6 +22,7 @@ interface Props {
   sdOk: boolean;
   connected: boolean;
   onBgChanged: () => void;
+  onLayoutReplaced: (layout?: Layout | null) => void;
   onLivePreview: (layout: Layout) => void;
   onSaveLayout: (layout: Layout) => Promise<void>;
   onResetLayout: () => Promise<void>;
@@ -49,6 +50,7 @@ export function EditorTab({
   sdOk,
   connected,
   onBgChanged,
+  onLayoutReplaced,
   onLivePreview,
   onSaveLayout,
   onResetLayout,
@@ -160,10 +162,14 @@ export function EditorTab({
     setBgBusy(true);
     setBgMsg(null);
     try {
-      await api.deleteBackground(name);
+      const res = await api.deleteBackground(name);
       await refreshSdBgs();
-      onBgChanged();
-      pushDraft({ ...draft, bg: 'obsidian_gold' });
+      if (res.layout) {
+        onLayoutReplaced(res.layout);
+      } else {
+        onBgChanged();
+        pushDraft({ ...draft, bg: 'obsidian_gold' });
+      }
       setBgMsg(`Deleted "${name}"`);
     } catch (err) {
       setBgMsg(err instanceof Error ? err.message : 'Delete failed');

@@ -19,6 +19,7 @@ export function App() {
   const [pinError, setPinError] = useState<string | null>(null);
 
   const [config, setConfig] = useState<AppConfig | null>(null);
+  const [previewLayout, setPreviewLayout] = useState<Layout | null>(null);
   const [layoutRev, setLayoutRev] = useState(0);
   const [device, setDevice] = useState<DeviceStatus>({
     connected: false,
@@ -44,7 +45,8 @@ export function App() {
   const sparkHistRef = useRef<Record<string, number[]>>(Object.create(null));
   const wsRef = useRef<ReturnType<typeof createWsClient> | null>(null);
 
-  const activeBg = config?.layout.bg ?? '';
+  const effectiveLayout = previewLayout ?? config?.layout ?? null;
+  const activeBg = effectiveLayout?.bg ?? '';
   useEffect(() => {
     let active = true;
     let createdUrl: string | null = null;
@@ -93,6 +95,7 @@ export function App() {
         api.listFonts().catch(() => [] as FontFamilyItem[]),
       ]);
       setConfig(cfg);
+      setPreviewLayout(null);
       setFonts(fontList);
       ensureWidgetFontsLoaded(cfg.layout.widgets, fontList);
       setLayoutRev((r) => r + 1);
@@ -113,6 +116,7 @@ export function App() {
     return onUnauthorized(() => {
       setNeedPin(true);
       setConfig(null);
+      setPreviewLayout(null);
       setWsOpen(false);
     });
   }, []);
@@ -195,20 +199,31 @@ export function App() {
   }, []);
 
   const handleLivePreview = (layout: Layout) => {
-    setConfig((prev) => (prev ? { ...prev, layout } : prev));
+    setPreviewLayout(layout);
     wsRef.current?.send({ t: 'layout_preview', layout });
   };
 
   const handleSaveLayout = async (layout: Layout) => {
     const saved = await api.putLayout(layout);
+    setPreviewLayout(null);
     setConfig((prev) => (prev ? { ...prev, layout: saved } : prev));
     setLayoutRev((r) => r + 1);
   };
 
   const handleResetLayout = async () => {
     const def = await api.resetLayout();
+    setPreviewLayout(null);
     setConfig((prev) => (prev ? { ...prev, layout: def } : prev));
     setLayoutRev((r) => r + 1);
+  };
+
+  const handleServerLayoutOrBgChange = (layout?: Layout | null) => {
+    if (layout) {
+      setPreviewLayout(null);
+      setConfig((prev) => (prev ? { ...prev, layout } : prev));
+      setLayoutRev((r) => r + 1);
+    }
+    setBgPreviewRev((r) => r + 1);
   };
 
   const handleSaveConfig = async (next: AppConfig) => {
@@ -255,7 +270,10 @@ export function App() {
               key={key}
               type="button"
               class={`tab-btn ${tab === key ? 'active' : ''}`}
-              onClick={() => setTab(key)}
+              onClick={() => {
+                if (tab === 'editor' && key !== 'editor') setPreviewLayout(null);
+                setTab(key);
+              }}
             >
               {label}
             </button>
@@ -283,7 +301,7 @@ export function App() {
           {tab === 'mirror' && (
             <MirrorTab
               device={device}
-              layout={config.layout}
+              layout={previewLayout ?? config.layout}
               s1Data={s1Data}
               s2Rows={s2Rows}
               s3Data={s3Data}
@@ -314,7 +332,8 @@ export function App() {
               customBgUrl={customBgUrl}
               sdOk={device.sd_ok}
               connected={device.connected}
-              onBgChanged={() => setBgPreviewRev((r) => r + 1)}
+              onBgChanged={handleServerLayoutOrBgChange}
+              onLayoutReplaced={handleServerLayoutOrBgChange}
               onLivePreview={handleLivePreview}
               onSaveLayout={handleSaveLayout}
               onResetLayout={handleResetLayout}
@@ -327,6 +346,7 @@ export function App() {
               ports={ports}
               nics={nics}
               onSaveConfig={handleSaveConfig}
+              onSdWiped={handleServerLayoutOrBgChange}
             />
           )}
         </>
