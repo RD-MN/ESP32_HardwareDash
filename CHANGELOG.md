@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.5] - 2026-12-23
+
+### Added
+- **In-Place Windows Installer Updater (`installer/InstallerScript.iss`):** Auto-detects existing installations across any custom drive or directory via registry (`HKLM64`/`HKLM32`/`HKCU`), running `ESP32HWM_MsgWnd` process path, or `ESP32HWM_V2_AutoStart` scheduled task path; skips Folder/Group/Tasks pages on updates; cleanly closes and relaunches a running tray instance (`WM_CLOSE` + fallback kill); purges stale `lhm-bridge/` DLLs before extraction while keeping `config.json` intact; supports same-version reinstall/repair and prompts before downgrades.
+- **Startup Task Path Reconciliation (`host/src/tray/mod.rs`):** Upgraded `task_exists()` to `task_registered_exe()` so `ESP32HWM_V2_AutoStart` automatically updates its executable path if the app moves or upgrades from a portable folder.
+- **Intuitive Screen 1 Format Builder (`web/src/tabs/EditorTab.tsx`, `web/src/utils/formatBuilder.ts`):** Replaces raw `{}` / `{:.1}` input with Prefix, Decimals (`Whole` / `1 decimal`), Suffix/Unit + quick unit chips, auto-suggested sensor defaults, live preview, and a collapsible `Advanced template` toggle.
+- **Custom SD-Card Backgrounds (`/bg/*.bin`, up to 10):** Upload any PNG/JPG/WebP/BMP/GIF in the Screen 1 Editor (`Cover` or `Contain` fit); Rust converts it to LVGL 9.6.1 `320×240` RGB565 `.bin` and uploads chunks over CRC8-verified serial; ESP32 streams scanlines directly from SD (`S:` LVGL FS driver, `LV_BIN_DECODER_RAM_LOAD 0`) outside `/logs/` so ring rotation never deletes backgrounds.
+- **Custom Font Sizes (`8–64 px`), Windows Font Catalog & Bold/Italic Styles:** Pick exact pixel sizes (`8–64 px`), curated `25` built-in Windows fonts or any installed TTF/OTF, plus **B** / ***I*** styles (native + synthetic); Rust rasterizes missing styles via `fontdue` into LVGL 9.6.1 `.bin` fonts and syncs/prunes `/fonts/` on ESP32 LittleFS (`L:` LVGL FS driver) with matching `@font-face` browser previews.
+
 ## [2.0.4] - 2026-12-21
 
 ### Fixed

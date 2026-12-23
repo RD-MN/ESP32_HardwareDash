@@ -1,4 +1,4 @@
-#define AppVersion "2.0.4"
+#define AppVersion "2.0.5"
 
 [Setup]
 AppId={{8a7c41d3-2f95-4b10-9c4b-7d2e8f1a3c91}
@@ -352,18 +352,21 @@ begin
         begin
           WizardForm.PageNameLabel.Caption := 'Update ESP32 Hardware Monitor';
           WizardForm.PageDescriptionLabel.Caption := 'Existing installation detected. Click Update to upgrade in place.';
+          WizardForm.ReadyLabel.Caption := 'Click Update to continue upgrading your installation.';
           WizardForm.NextButton.Caption := '&Update';
         end;
       MODE_REINSTALL:
         begin
           WizardForm.PageNameLabel.Caption := 'Reinstall / Repair ESP32 Hardware Monitor';
           WizardForm.PageDescriptionLabel.Caption := 'Version ' + NEW_VERSION + ' is already installed. Click Reinstall to repair files in place.';
+          WizardForm.ReadyLabel.Caption := 'Click Reinstall to continue repairing your installation.';
           WizardForm.NextButton.Caption := '&Reinstall';
         end;
       MODE_DOWNGRADE:
         begin
           WizardForm.PageNameLabel.Caption := 'Downgrade ESP32 Hardware Monitor';
           WizardForm.PageDescriptionLabel.Caption := 'Click Downgrade to replace the installed version in place.';
+          WizardForm.ReadyLabel.Caption := 'Click Downgrade to continue replacing your installation.';
           WizardForm.NextButton.Caption := '&Downgrade';
         end;
     end;
