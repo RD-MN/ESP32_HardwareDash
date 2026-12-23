@@ -21,7 +21,10 @@ use windows::Win32::System::TaskScheduler::{
     TASK_RUNLEVEL_HIGHEST, TASK_TRIGGER_LOGON,
 };
 use windows::Win32::System::Variant::VARIANT;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM,
+    LRESULT, WPARAM,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -37,22 +40,37 @@ const OPEN_DEBOUNCE: Duration = Duration::from_millis(500);
 
 static SHUTDOWN_FLAG: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
 
-struct MutexGuard(HANDLE);
+pub struct InstanceLock(HANDLE);
 
-impl MutexGuard {
-    fn acquire(name: &str) -> Self {
-        let wide: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
-        let h = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
-        Self(h)
-    }
-}
-
-impl Drop for MutexGuard {
+impl Drop for InstanceLock {
     fn drop(&mut self) {
         if !self.0.is_null() {
             unsafe { CloseHandle(self.0) };
         }
     }
+}
+
+fn try_acquire_named_mutex(name: &str) -> Option<InstanceLock> {
+    let wide: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
+    let h = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
+    let err = unsafe { GetLastError() };
+    if h.is_null() {
+        // Keep running if creation failed for any reason other than access denied on existing mutex
+        return if err == ERROR_ACCESS_DENIED {
+            None
+        } else {
+            Some(InstanceLock(std::ptr::null_mut()))
+        };
+    }
+    if err == ERROR_ALREADY_EXISTS {
+        unsafe { CloseHandle(h) };
+        return None;
+    }
+    Some(InstanceLock(h))
+}
+
+pub fn try_acquire_instance_lock() -> Option<InstanceLock> {
+    try_acquire_named_mutex(APP_MUTEX_NAME)
 }
 
 struct HiddenWindow(HWND);
@@ -448,7 +466,6 @@ pub fn run_tray_loop(
     device_status: Arc<RwLock<DeviceStatus>>,
     shutdown: Arc<AtomicBool>,
 ) {
-    let _app_mutex = MutexGuard::acquire(APP_MUTEX_NAME);
     let _ = SHUTDOWN_FLAG.set(shutdown.clone());
     let _msg_wnd = create_shutdown_window();
 
@@ -653,6 +670,20 @@ mod tests {
         assert!(should_open_browser(&mut last_open, t0));
         assert!(!should_open_browser(&mut last_open, t0 + Duration::from_millis(100)));
         assert!(should_open_browser(&mut last_open, t0 + Duration::from_millis(500)));
+    }
+
+    #[test]
+    fn named_mutex_blocks_duplicate_until_dropped() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let name = format!("ESP32HWM_TestMutex_{uniq}");
+        let first = try_acquire_named_mutex(&name);
+        assert!(first.is_some());
+        assert!(try_acquire_named_mutex(&name).is_none());
+        drop(first);
+        assert!(try_acquire_named_mutex(&name).is_some());
     }
 
     #[test]

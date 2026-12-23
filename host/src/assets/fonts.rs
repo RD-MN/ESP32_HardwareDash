@@ -2,8 +2,11 @@ use crate::assets::bg::is_valid_asset_name;
 use crate::protocol::Layout;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+pub const MAX_FONT_BIN_BYTES: usize = 160 * 1024;
 
 pub const CURATED_WINDOWS_FONTS: &[&str] = &[
     "Segoe UI",
@@ -128,10 +131,7 @@ impl FontCatalog {
                     Some("otf") => true,
                     _ => continue,
                 };
-                let Ok(bytes) = std::fs::read(&path) else {
-                    continue;
-                };
-                let Some((family, subfamily)) = parse_sfnt_names(&bytes) else {
+                let Some((family, subfamily)) = read_sfnt_names_from_file(&path) else {
                     continue;
                 };
                 let fam_trim = family.trim();
@@ -430,24 +430,9 @@ fn read_u32_be(data: &[u8], off: usize) -> Option<u32> {
     ]))
 }
 
-fn parse_sfnt_names(data: &[u8]) -> Option<(String, String)> {
-    let sfnt = read_u32_be(data, 0)?;
-    if !matches!(sfnt, 0x0001_0000 | 0x4F54_544F | 0x7472_7565) {
-        return None;
-    }
-    let num_tables = read_u16_be(data, 4)? as usize;
-    let mut name_off = None;
-    for i in 0..num_tables {
-        let rec = 12 + i * 16;
-        let tag = data.get(rec..rec + 4)?;
-        if tag == b"name" {
-            name_off = Some(read_u32_be(data, rec + 8)? as usize);
-            break;
-        }
-    }
-    let base = name_off?;
-    let count = read_u16_be(data, base + 2)? as usize;
-    let str_storage = base + read_u16_be(data, base + 4)? as usize;
+fn parse_name_table(name_buf: &[u8]) -> Option<(String, String)> {
+    let count = read_u16_be(name_buf, 2)? as usize;
+    let str_storage = read_u16_be(name_buf, 4)? as usize;
 
     let mut fam1 = None;
     let mut sub2 = None;
@@ -455,17 +440,19 @@ fn parse_sfnt_names(data: &[u8]) -> Option<(String, String)> {
     let mut sub17 = None;
 
     for i in 0..count {
-        let rec = base + 6 + i * 12;
-        let platform = read_u16_be(data, rec)?;
-        let encoding = read_u16_be(data, rec + 2)?;
-        let lang = read_u16_be(data, rec + 4)?;
-        let name_id = read_u16_be(data, rec + 6)?;
-        let len = read_u16_be(data, rec + 8)? as usize;
-        let off = read_u16_be(data, rec + 10)? as usize;
+        let rec = 6 + i * 12;
+        let platform = read_u16_be(name_buf, rec)?;
+        let encoding = read_u16_be(name_buf, rec + 2)?;
+        let lang = read_u16_be(name_buf, rec + 4)?;
+        let name_id = read_u16_be(name_buf, rec + 6)?;
+        let len = read_u16_be(name_buf, rec + 8)? as usize;
+        let off = read_u16_be(name_buf, rec + 10)? as usize;
         if !matches!(name_id, 1 | 2 | 16 | 17) {
             continue;
         }
-        let Some(slice) = data.get(str_storage + off..str_storage + off + len) else {
+        let start = str_storage.checked_add(off)?;
+        let end = start.checked_add(len)?;
+        let Some(slice) = name_buf.get(start..end) else {
             continue;
         };
         let is_win_en = platform == 3 && encoding == 1 && (lang == 0x0409 || lang == 0);
@@ -504,6 +491,40 @@ fn parse_sfnt_names(data: &[u8]) -> Option<(String, String)> {
     let family = fam16.or(fam1)?;
     let subfamily = sub17.or(sub2).unwrap_or_else(|| "Regular".into());
     Some((family, subfamily))
+}
+
+fn read_sfnt_names_from_file(path: &Path) -> Option<(String, String)> {
+    const MAX_NAME_TABLE_BYTES: usize = 256 * 1024;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut hdr = [0u8; 12];
+    f.read_exact(&mut hdr).ok()?;
+    let sfnt = read_u32_be(&hdr, 0)?;
+    if !matches!(sfnt, 0x0001_0000 | 0x4F54_544F | 0x7472_7565) {
+        return None;
+    }
+    let num_tables = read_u16_be(&hdr, 4)? as usize;
+    if num_tables == 0 || num_tables > 256 {
+        return None;
+    }
+    let mut dir = vec![0u8; num_tables * 16];
+    f.read_exact(&mut dir).ok()?;
+    let mut name_loc: Option<(u32, usize)> = None;
+    for i in 0..num_tables {
+        let rec = i * 16;
+        if dir.get(rec..rec + 4)? == b"name" {
+            let off = read_u32_be(&dir, rec + 8)?;
+            let len = read_u32_be(&dir, rec + 12)? as usize;
+            if (6..=MAX_NAME_TABLE_BYTES).contains(&len) {
+                name_loc = Some((off, len));
+            }
+            break;
+        }
+    }
+    let (name_off, name_len) = name_loc?;
+    f.seek(SeekFrom::Start(name_off as u64)).ok()?;
+    let mut name_buf = vec![0u8; name_len];
+    f.read_exact(&mut name_buf).ok()?;
+    parse_name_table(&name_buf)
 }
 
 struct GlyphBin {
@@ -744,6 +765,14 @@ pub fn encode_lvgl_binfont(
     out.extend_from_slice(b"glyf");
     out.extend_from_slice(&glyf_body);
 
+    if out.len() > MAX_FONT_BIN_BYTES {
+        return Err(format!(
+            "encoded font ({} B) exceeds {} B firmware limit",
+            out.len(),
+            MAX_FONT_BIN_BYTES
+        ));
+    }
+
     Ok(out)
 }
 
@@ -817,8 +846,9 @@ mod tests {
             .expect("at least one system font regular face");
         let bytes = std::fs::read(ttf_path).unwrap();
 
-        for (sz, sb, si) in [(10u8, false, false), (17, true, false), (48, false, true)] {
+        for (sz, sb, si) in [(10u8, false, false), (17, true, false), (48, false, true), (64, true, true)] {
             let bin = encode_lvgl_binfont(&bytes, sz, sb, si).unwrap();
+            assert!(bin.len() <= MAX_FONT_BIN_BYTES);
             validate_lvgl_binfont(&bin);
         }
     }
@@ -829,5 +859,31 @@ mod tests {
         assert!(is_valid_asset_name(&id));
         assert_eq!(id, font_bin_id("segoe ui", 23, true, false));
         assert_ne!(id, font_bin_id("segoe ui", 24, true, false));
+    }
+
+    #[test]
+    fn sfnt_lazy_reader_rejects_invalid_and_truncated_files() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("esp32_hwm_sfnt_{uniq}"));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let empty = dir.join("empty.ttf");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(read_sfnt_names_from_file(&empty).is_none());
+
+        let bad_magic = dir.join("bad.ttf");
+        std::fs::write(&bad_magic, b"NOT_SFNT_DATA_AT_ALL").unwrap();
+        assert!(read_sfnt_names_from_file(&bad_magic).is_none());
+
+        let trunc = dir.join("trunc.ttf");
+        let mut buf = vec![0x00, 0x01, 0x00, 0x00, 0x00, 0x05];
+        buf.extend_from_slice(&[0u8; 6]);
+        std::fs::write(&trunc, buf).unwrap();
+        assert!(read_sfnt_names_from_file(&trunc).is_none());
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

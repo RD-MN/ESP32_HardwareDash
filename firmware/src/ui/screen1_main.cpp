@@ -147,6 +147,7 @@ bool Screen1Main::apply_layout(JsonObjectConst layout_obj) {
         int32_t width = w["w"] | 60;
         int32_t height = w["h"] | 20;
         b.base_color = parse_hex_color(w["color"] | "#FFFFFF", 0xFFFFFF);
+        b.last_color = b.base_color;
         uint32_t track_col = parse_hex_color(w["track"] | "#515151", 0x515151);
 
         strlcpy(b.sensor, w["sensor"] | "", sizeof(b.sensor));
@@ -312,17 +313,38 @@ void Screen1Main::update_telemetry(JsonObjectConst s1_data) {
             case WidgetKind::LABEL: {
                 char buf[48];
                 format_value(b.fmt, val, buf, sizeof(buf));
-                lv_label_set_text(b.obj, buf);
-                lv_obj_set_style_text_color(b.obj, lv_color_hex(col), 0);
+                const char* cur = lv_label_get_text(b.obj);
+                if (!b.has_val || !cur || strcmp(buf, cur) != 0) {
+                    lv_label_set_text(b.obj, buf);
+                }
+                if (col != b.last_color) {
+                    b.last_color = col;
+                    lv_obj_set_style_text_color(b.obj, lv_color_hex(col), 0);
+                }
+                b.has_val = true;
                 break;
             }
             case WidgetKind::ARC:
-                lv_arc_set_value(b.obj, ival);
-                lv_obj_set_style_arc_color(b.obj, lv_color_hex(col), LV_PART_INDICATOR);
+                if (!b.has_val || ival != b.last_ival) {
+                    b.last_ival = ival;
+                    lv_arc_set_value(b.obj, ival);
+                }
+                if (col != b.last_color) {
+                    b.last_color = col;
+                    lv_obj_set_style_arc_color(b.obj, lv_color_hex(col), LV_PART_INDICATOR);
+                }
+                b.has_val = true;
                 break;
             case WidgetKind::BAR:
-                lv_bar_set_value(b.obj, ival, LV_ANIM_OFF);
-                lv_obj_set_style_bg_color(b.obj, lv_color_hex(col), LV_PART_INDICATOR);
+                if (!b.has_val || ival != b.last_ival) {
+                    b.last_ival = ival;
+                    lv_bar_set_value(b.obj, ival, LV_ANIM_OFF);
+                }
+                if (col != b.last_color) {
+                    b.last_color = col;
+                    lv_obj_set_style_bg_color(b.obj, lv_color_hex(col), LV_PART_INDICATOR);
+                }
+                b.has_val = true;
                 break;
             case WidgetKind::SPARKLINE:
                 if (b.series) {

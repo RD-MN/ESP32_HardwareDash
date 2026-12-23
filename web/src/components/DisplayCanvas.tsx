@@ -1,5 +1,6 @@
 import type { JSX } from 'preact';
 import { customFontCssName } from '../api';
+import { previewFmt } from '../utils/formatBuilder';
 import type { Layout, Screen3Data, Widget } from '../types';
 
 interface Props {
@@ -51,16 +52,6 @@ function resolveThresholdColor(w: Widget, val: number): string {
     }
   }
   return col;
-}
-
-function formatWidgetText(fmt: string, val: string | number | undefined): string {
-  if (val === undefined) return '--';
-  if (typeof val === 'string') {
-    return fmt.includes('{}') ? fmt.replace('{}', val) : val;
-  }
-  if (fmt.includes('{:.1}')) return fmt.replace('{:.1}', val.toFixed(1));
-  if (fmt.includes('{}')) return fmt.replace('{}', Math.round(val).toString());
-  return fmt;
 }
 
 function describeArc(cx: number, cy: number, r: number, startDeg: number, endDeg: number): string {
@@ -193,7 +184,7 @@ function renderWidget(
     w.type === 'clock'
       ? `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
       : w.sensor
-        ? formatWidgetText(w.fmt ?? '{}', raw)
+        ? (raw === undefined ? '--' : previewFmt(w.fmt ?? '{}', raw))
         : (w.text ?? '--');
 
   const hasCustomFamily = Boolean(w.font_family && w.font_family !== 'montserrat');

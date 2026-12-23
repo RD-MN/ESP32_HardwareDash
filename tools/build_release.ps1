@@ -61,7 +61,7 @@ Copy-Item (Join-Path $RepoRoot 'LICENSE') (Join-Path $FwStage 'LICENSE') -Force
 Copy-Item (Join-Path $RepoRoot 'THIRD_PARTY_LICENSES.md') (Join-Path $FwStage 'THIRD_PARTY_LICENSES.md') -Force
 
 @"
-ESP32-2432S028R Hardware Monitor v2.0.5 Firmware
+ESP32-2432S028R Hardware Monitor v2.0.6 Firmware
 ===============================================
 Flash via esptool.py (replace COM9 with your port):
 

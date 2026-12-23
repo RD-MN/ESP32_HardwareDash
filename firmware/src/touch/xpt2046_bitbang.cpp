@@ -42,10 +42,6 @@ void Xpt2046Touch::init(const RuntimeConfig& cfg, SwipeCallback on_swipe) {
     lv_indev_set_read_cb(indev, indev_read_cb);
 }
 
-void Xpt2046Touch::update_calibration(const RuntimeConfig& cfg) {
-    cal_ = cfg;
-}
-
 uint16_t Xpt2046Touch::spi_transfer16(uint8_t cmd) {
     for (int8_t bit = 7; bit >= 0; --bit) {
         digitalWrite(TOUCH_MOSI, (cmd >> bit) & 0x01);

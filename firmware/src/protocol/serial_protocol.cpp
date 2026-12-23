@@ -424,9 +424,12 @@ void SerialProtocol::handle_cfg_set(const char* raw, size_t len, JsonDocument& d
 void SerialProtocol::handle_sd_get(JsonDocument& doc) {
     const char* filename = doc["f"] | "";
     uint32_t offset = doc["off"] | 0U;
+    uint32_t tail = doc["tail"] | 0U;
     uint16_t seq = doc["seq"] | 0;
 
-    int n = sd_->read_chunk(filename, offset, g_xfer_raw_buf, sizeof(g_xfer_raw_buf));
+    uint32_t actual_off = offset;
+    uint32_t file_size = 0;
+    int n = sd_->read_chunk(filename, offset, tail, g_xfer_raw_buf, sizeof(g_xfer_raw_buf), actual_off, file_size);
     if (n < 0) {
         send_ack("sd_err", seq, false, "open_failed");
         return;
@@ -435,6 +438,7 @@ void SerialProtocol::handle_sd_get(JsonDocument& doc) {
         JsonDocument eof;
         eof["t"] = "sd_eof";
         eof["f"] = filename;
+        eof["sz"] = file_size;
         serializeJson(eof, Serial);
         Serial.write('\n');
         return;
@@ -448,7 +452,8 @@ void SerialProtocol::handle_sd_get(JsonDocument& doc) {
     JsonDocument out;
     out["t"] = "sd_chunk";
     out["seq"] = seq;
-    out["off"] = offset;
+    out["off"] = actual_off;
+    out["sz"] = file_size;
     out["d"] = reinterpret_cast<const char*>(b64);
     out["crc"] = crc8_maxim(g_xfer_raw_buf, static_cast<size_t>(n));
     serializeJson(out, Serial);

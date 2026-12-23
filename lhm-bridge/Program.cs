@@ -48,10 +48,8 @@ internal sealed class DerivedMetrics
 internal sealed class NicSample
 {
     [JsonPropertyName("name")] public string Name { get; set; } = "";
-    [JsonPropertyName("is_wifi")] public bool IsWifi { get; set; }
     [JsonPropertyName("down_bps")] public ulong DownBps { get; set; }
     [JsonPropertyName("up_bps")] public ulong UpBps { get; set; }
-    [JsonPropertyName("util")] public double Util { get; set; }
 }
 
 internal sealed class HardwareNode
@@ -117,7 +115,7 @@ internal static class Program
         _ => ""
     };
 
-    private static BridgeResponse PollComputer(Computer computer, bool includeTree, HashSet<string>? extraHwTypes)
+    private static BridgeResponse PollComputer(Computer computer, bool pollAllHw, bool includeTree, HashSet<string>? extraHwTypes)
     {
         var resp = new BridgeResponse();
         if (includeTree) resp.Tree = new List<HardwareNode>();
@@ -134,7 +132,7 @@ internal static class Program
                 || hwType == HardwareType.GpuIntel
                 || hwType == HardwareType.Network;
 
-            if (!includeTree && !isCore && (extraHwTypes == null || !extraHwTypes.Contains(hwType.ToString())))
+            if (!pollAllHw && !isCore && (extraHwTypes == null || !extraHwTypes.Contains(hwType.ToString())))
             {
                 continue;
             }
@@ -159,7 +157,6 @@ internal static class Program
                 string prefix = isWifi ? "wi-fi" : "ethernet";
                 ulong downBps = 0;
                 ulong upBps = 0;
-                double util = 0;
 
                 foreach (ISensor s in hw.Sensors)
                 {
@@ -180,7 +177,6 @@ internal static class Program
                     else if (sname.Contains("utilization"))
                     {
                         normKey = $"{prefix}_network_utilization";
-                        util = val;
                     }
                     else
                     {
@@ -209,10 +205,8 @@ internal static class Program
                 resp.Nics.Add(new NicSample
                 {
                     Name = hw.Name,
-                    IsWifi = isWifi,
                     DownBps = downBps,
-                    UpBps = upBps,
-                    Util = Math.Round(util, 2)
+                    UpBps = upBps
                 });
                 if (node != null) resp.Tree!.Add(node);
                 continue;
@@ -422,8 +416,9 @@ internal static class Program
                 if (line.Equals("quit", StringComparison.OrdinalIgnoreCase)) break;
 
                 bool includeTree = line.Equals("all", StringComparison.OrdinalIgnoreCase);
+                bool pollAllHw = includeTree || line.Equals("values", StringComparison.OrdinalIgnoreCase);
                 HashSet<string>? extra = null;
-                if (!includeTree && line.StartsWith("fast", StringComparison.OrdinalIgnoreCase))
+                if (!pollAllHw && line.StartsWith("fast", StringComparison.OrdinalIgnoreCase))
                 {
                     extra = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     int sp = line.IndexOf(' ');
@@ -439,7 +434,7 @@ internal static class Program
                 BridgeResponse resp;
                 try
                 {
-                    resp = PollComputer(computer, includeTree, extra);
+                    resp = PollComputer(computer, pollAllHw, includeTree, extra);
                 }
                 catch (Exception ex)
                 {

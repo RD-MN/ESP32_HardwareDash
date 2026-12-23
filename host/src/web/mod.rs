@@ -3,10 +3,10 @@ use crate::config::{save_config, AppConfig};
 use crate::protocol::{
     default_v1_layout, validate_layout, CfgSetMsg, Layout, Screen3Data,
 };
-use crate::sensor::{HardwareNode, SensorSnapshot};
+use crate::sensor::HardwareNode;
 use crate::serial::{list_available_ports, DeviceStatus, PortInfo, SerialCommand};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -44,10 +44,7 @@ pub struct AppState {
     pub config: Arc<RwLock<AppConfig>>,
     pub config_write_lock: tokio::sync::Mutex<()>,
     pub fonts: Arc<crate::assets::fonts::FontCatalog>,
-    pub snapshot: RwLock<SensorSnapshot>,
-    pub latest_s1: RwLock<HashMap<String, serde_json::Value>>,
-    pub latest_s2: RwLock<Vec<[String; 2]>>,
-    pub latest_s3: RwLock<Screen3Data>,
+    pub sensor_tree: RwLock<Vec<HardwareNode>>,
     pub nics_available: RwLock<Vec<String>>,
     pub device_status: Arc<RwLock<DeviceStatus>>,
     pub serial_tx: mpsc::Sender<SerialCommand>,
@@ -457,6 +454,12 @@ async fn put_layout(
     Json(layout): Json<Layout>,
 ) -> Result<Json<Layout>, (StatusCode, String)> {
     validate_layout(&layout).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let fonts = state.fonts.clone();
+    let layout_chk = layout.clone();
+    tokio::task::spawn_blocking(move || fonts.prepare_layout(&layout_chk))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let _write_guard = state.config_write_lock.lock().await;
     let mut cfg_to_save = state.config.read().await.clone();
     cfg_to_save.layout = layout.clone();
@@ -509,7 +512,7 @@ async fn post_screen(
 }
 
 async fn get_sensors(State(state): State<Arc<AppState>>) -> Json<Vec<HardwareNode>> {
-    Json(state.snapshot.read().await.tree.clone())
+    Json(state.sensor_tree.read().await.clone())
 }
 
 async fn get_sd_logs(
@@ -540,31 +543,42 @@ pub fn is_safe_sd_filename(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
 }
 
+#[derive(Deserialize, Default)]
+struct SdLogQuery {
+    offset: Option<u64>,
+    tail: Option<u32>,
+}
+
 async fn get_sd_log_file(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
+    Query(q): Query<SdLogQuery>,
 ) -> Result<Response, (StatusCode, String)> {
     if !is_safe_sd_filename(&name) {
         return Err((StatusCode::BAD_REQUEST, "invalid filename".into()));
     }
+    let offset = q.offset.unwrap_or(0);
+    let tail = q.tail.filter(|&t| t > 0).map(|t| t.min(4 * 1024 * 1024));
     let (tx, rx) = oneshot::channel();
     state
         .serial_tx
         .send(SerialCommand::DownloadSdLog {
             filename: name.clone(),
+            offset,
+            tail,
             reply: tx,
         })
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let data = match rx.await {
+    let dl = match rx.await {
         Ok(Ok(d)) => d,
         Ok(Err(e)) => return Err((StatusCode::BAD_GATEWAY, e)),
         Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
     };
 
     let disp = format!("attachment; filename=\"{name}\"");
-    let mut resp = data.into_response();
+    let mut resp = dl.data.into_response();
     resp.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static(content_type_for_sd_file(&name)),
@@ -573,10 +587,49 @@ async fn get_sd_log_file(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    if let Ok(hv) = HeaderValue::from_str(&dl.file_size.to_string()) {
+        resp.headers_mut().insert("x-sd-file-size", hv);
+    }
+    if let Ok(hv) = HeaderValue::from_str(&dl.start_offset.to_string()) {
+        resp.headers_mut().insert("x-sd-start-offset", hv);
+    }
     if let Ok(hv) = HeaderValue::from_str(&disp) {
         resp.headers_mut().insert(header::CONTENT_DISPOSITION, hv);
     }
     Ok(resp)
+}
+
+async fn reset_active_sd_bg_if_matching(
+    state: &Arc<AppState>,
+    deleted_name: Option<&str>,
+) -> Result<Option<Layout>, (StatusCode, String)> {
+    let _write_guard = state.config_write_lock.lock().await;
+    let matches = {
+        let cur = state.config.read().await;
+        match cur.layout.bg.strip_prefix("sd:") {
+            Some(active) => deleted_name.is_none_or(|n| active == n),
+            None => false,
+        }
+    };
+    if !matches {
+        return Ok(None);
+    }
+
+    let mut cfg_to_save = state.config.read().await.clone();
+    cfg_to_save.layout.bg = "obsidian_gold".into();
+    cfg_to_save.layout.ver = cfg_to_save.layout.ver.saturating_add(1);
+    let updated_layout = cfg_to_save.layout.clone();
+    let cfg_path = state.config_path.clone();
+    tokio::task::spawn_blocking(move || save_config(&cfg_path, &cfg_to_save))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state.config.write().await.layout = updated_layout.clone();
+    let _ = state
+        .serial_tx
+        .send(SerialCommand::PushLayout(updated_layout.clone()))
+        .await;
+    Ok(Some(updated_layout))
 }
 
 async fn post_sd_wipe(
@@ -589,7 +642,22 @@ async fn post_sd_wipe(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     match rx.await {
-        Ok(Ok(())) => Ok(Json(serde_json::json!({ "ok": true }))),
+        Ok(Ok(())) => {
+            let cache = crate::assets::bg::bg_cache_dir(&state.config_path);
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(rd) = std::fs::read_dir(&cache) {
+                    for entry in rd.flatten() {
+                        let p = entry.path();
+                        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+                            let _ = std::fs::remove_file(p);
+                        }
+                    }
+                }
+            })
+            .await;
+            let layout = reset_active_sd_bg_if_matching(&state, None).await?;
+            Ok(Json(serde_json::json!({ "ok": true, "layout": layout })))
+        }
         Ok(Err(e)) => Err((StatusCode::BAD_GATEWAY, e)),
         Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
     }
@@ -598,7 +666,6 @@ async fn post_sd_wipe(
 #[derive(Serialize)]
 struct BgItem {
     name: String,
-    has_preview: bool,
 }
 
 #[derive(Serialize)]
@@ -610,7 +677,6 @@ struct BgListResponse {
 async fn get_backgrounds(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<BgListResponse>, (StatusCode, String)> {
-    let cache = crate::assets::bg::bg_cache_dir(&state.config_path);
     let connected = state.device_status.read().await.connected;
     if !connected {
         return Ok(Json(BgListResponse {
@@ -626,13 +692,7 @@ async fn get_backgrounds(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     match rx.await {
         Ok(Ok((sd_ok, names))) => {
-            let items = names
-                .into_iter()
-                .map(|name| {
-                    let has_preview = cache.join(format!("{name}.png")).exists();
-                    BgItem { name, has_preview }
-                })
-                .collect();
+            let items = names.into_iter().map(|name| BgItem { name }).collect();
             Ok(Json(BgListResponse { sd_ok, items }))
         }
         Ok(Err(e)) => Err((StatusCode::BAD_GATEWAY, e)),
@@ -724,7 +784,8 @@ async fn delete_background(
 
     let preview_path = crate::assets::bg::bg_cache_dir(&state.config_path).join(format!("{name}.png"));
     let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(preview_path)).await;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    let layout = reset_active_sd_bg_if_matching(&state, Some(&name)).await?;
+    Ok(Json(serde_json::json!({ "ok": true, "layout": layout })))
 }
 
 async fn get_background_preview(
@@ -792,7 +853,7 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<AppState>) {
     let mut sd_rx = state.shutdown_tx.subscribe();
     let mut sub_all = false;
 
-    // Send initial status + telemetry snapshot immediately
+    // Send initial device status immediately
     let init_status = WsEvent::Status(state.device_status.read().await.clone());
     if let Ok(txt) = serde_json::to_string(&init_status) {
         let _ = socket.send(Message::Text(txt.into())).await;
@@ -883,17 +944,7 @@ mod tests {
             config: Arc::new(RwLock::new(cfg)),
             config_write_lock: tokio::sync::Mutex::new(()),
             fonts: Arc::new(crate::assets::fonts::FontCatalog::empty()),
-            snapshot: RwLock::new(SensorSnapshot::default()),
-            latest_s1: RwLock::new(HashMap::new()),
-            latest_s2: RwLock::new(Vec::new()),
-            latest_s3: RwLock::new(Screen3Data {
-                nic: "NIC".into(),
-                down: 0,
-                up: 0,
-                down_pk: 0,
-                up_pk: 0,
-                unit: "Mbps".into(),
-            }),
+            sensor_tree: RwLock::new(Vec::new()),
             nics_available: RwLock::new(Vec::new()),
             device_status: Arc::new(RwLock::new(DeviceStatus::default())),
             serial_tx,
@@ -1097,5 +1148,98 @@ mod tests {
         assert_eq!(content_type_for_sd_file("events.log"), "text/plain; charset=utf-8");
         assert_eq!(content_type_for_sd_file("events.prev.log"), "text/plain; charset=utf-8");
         assert_eq!(content_type_for_sd_file("log_000001.csv"), "text/csv; charset=utf-8");
+    }
+
+    #[tokio::test]
+    async fn sd_wipe_and_delete_bg_clear_cache_and_reset_active_sd_layout() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("esp32_hwm_sd_sync_{uniq}"));
+        let cfg_path = dir.join("config.json");
+        let cache = dir.join("backgrounds");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("wave.png"), b"png1").unwrap();
+        std::fs::write(cache.join("grid.png"), b"png2").unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.layout.bg = "sd:wave".into();
+        let (serial_tx, mut serial_rx) = mpsc::channel(8);
+        let (ws_tx, _) = broadcast::channel(8);
+        let (shutdown_tx, _) = tokio::sync::watch::channel(false);
+        let state = Arc::new(AppState {
+            config_path: cfg_path.clone(),
+            config: Arc::new(RwLock::new(cfg)),
+            config_write_lock: tokio::sync::Mutex::new(()),
+            fonts: Arc::new(crate::assets::fonts::FontCatalog::empty()),
+            sensor_tree: RwLock::new(Vec::new()),
+            nics_available: RwLock::new(Vec::new()),
+            device_status: Arc::new(RwLock::new(DeviceStatus::default())),
+            serial_tx,
+            ws_tx,
+            all_sensors_subs: AtomicUsize::new(0),
+            pin_failures: Mutex::new(HashMap::new()),
+            shutdown_tx,
+        });
+
+        let responder = tokio::spawn(async move {
+            while let Some(cmd) = serial_rx.recv().await {
+                match cmd {
+                    SerialCommand::DeleteSdBackground { reply, .. } => {
+                        let _ = reply.send(Ok(()));
+                    }
+                    SerialCommand::WipeSd(reply) => {
+                        let _ = reply.send(Ok(()));
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let app = build_router(state.clone());
+
+        // Deleting an unrelated background keeps sd:wave active
+        let del_other = Request::builder()
+            .method("DELETE")
+            .uri("/api/backgrounds/grid")
+            .header("x-requested-with", "esp32-hwm")
+            .body(Body::empty())
+            .unwrap();
+        let r1 = app.clone().oneshot(del_other).await.unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        assert!(!cache.join("grid.png").exists());
+        assert_eq!(state.config.read().await.layout.bg, "sd:wave");
+
+        // Deleting the active background resets layout.bg to obsidian_gold and saves config.json
+        let del_active = Request::builder()
+            .method("DELETE")
+            .uri("/api/backgrounds/wave")
+            .header("x-requested-with", "esp32-hwm")
+            .body(Body::empty())
+            .unwrap();
+        let r2 = app.clone().oneshot(del_active).await.unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
+        assert_eq!(state.config.read().await.layout.bg, "obsidian_gold");
+        assert_eq!(crate::config::load_config(&cfg_path).layout.bg, "obsidian_gold");
+
+        // Re-set sd:custom and wipe SD -> removes cached PNGs and resets active layout
+        state.config.write().await.layout.bg = "sd:custom".into();
+        std::fs::write(cache.join("custom.png"), b"png3").unwrap();
+        let wipe_req = Request::builder()
+            .method("POST")
+            .uri("/api/sd/wipe")
+            .header("x-requested-with", "esp32-hwm")
+            .body(Body::empty())
+            .unwrap();
+        let r3 = app.oneshot(wipe_req).await.unwrap();
+        assert_eq!(r3.status(), StatusCode::OK);
+        assert!(!cache.join("custom.png").exists());
+        assert_eq!(state.config.read().await.layout.bg, "obsidian_gold");
+        assert_eq!(crate::config::load_config(&cfg_path).layout.bg, "obsidian_gold");
+
+        drop(state);
+        let _ = responder.await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

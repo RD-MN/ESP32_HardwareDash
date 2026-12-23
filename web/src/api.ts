@@ -79,7 +79,6 @@ export const api = {
   getConfig: () => apiFetch<AppConfig>('/api/config'),
   putConfig: (cfg: AppConfig) =>
     apiFetch<AppConfig>('/api/config', { method: 'PUT', body: JSON.stringify(cfg) }),
-  getLayout: () => apiFetch<Layout>('/api/layout'),
   putLayout: (layout: Layout) =>
     apiFetch<Layout>('/api/layout', { method: 'PUT', body: JSON.stringify(layout) }),
   resetLayout: () => apiFetch<Layout>('/api/layout/reset', { method: 'POST' }),
@@ -87,11 +86,19 @@ export const api = {
     apiFetch<void>('/api/screen', { method: 'POST', body: JSON.stringify({ id }) }),
   sensors: () => apiFetch<HardwareNode[]>('/api/sensors'),
   sdLogs: (signal?: AbortSignal) => apiFetch<SdFileEntry[]>('/api/sd/logs', { signal }),
-  sdReadText: async (name: string, signal?: AbortSignal): Promise<string> => {
+  sdReadText: async (
+    name: string,
+    opts?: { tail?: number; offset?: number; signal?: AbortSignal }
+  ): Promise<{ text: string; fileSize: number; startOffset: number }> => {
     const headers = new Headers({ 'X-Requested-With': 'esp32-hwm' });
     const pin = getSavedPin();
     if (pin) headers.set('X-Pin', pin);
-    const res = await fetch(`/api/sd/logs/${encodeURIComponent(name)}`, { headers, signal });
+    const params = new URLSearchParams();
+    if (opts?.tail && opts.tail > 0) params.set('tail', String(opts.tail));
+    if (opts?.offset && opts.offset > 0) params.set('offset', String(opts.offset));
+    const qs = params.toString();
+    const url = `/api/sd/logs/${encodeURIComponent(name)}${qs ? `?${qs}` : ''}`;
+    const res = await fetch(url, { headers, signal: opts?.signal });
     if (res.status === 401) {
       notifyUnauthorized();
       throw new UnauthorizedError();
@@ -100,9 +107,12 @@ export const api = {
       const txt = await res.text();
       throw new Error(txt || `HTTP ${res.status}`);
     }
-    return res.text();
+    const fileSize = Number(res.headers.get('X-SD-File-Size') ?? '0') || 0;
+    const startOffset = Number(res.headers.get('X-SD-Start-Offset') ?? '0') || 0;
+    const text = await res.text();
+    return { text, fileSize, startOffset };
   },
-  sdWipe: () => apiFetch<{ ok: boolean }>('/api/sd/wipe', { method: 'POST' }),
+  sdWipe: () => apiFetch<{ ok: boolean; layout?: Layout | null }>('/api/sd/wipe', { method: 'POST' }),
   listBackgrounds: () => apiFetch<BgListResponse>('/api/backgrounds'),
   uploadBackground: (payload: { name: string; fit: 'cover' | 'contain'; bg_color: string; data_b64: string }) =>
     apiFetch<{ ok: boolean; name: string }>('/api/backgrounds', {
@@ -110,7 +120,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   deleteBackground: (name: string) =>
-    apiFetch<{ ok: boolean }>(`/api/backgrounds/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+    apiFetch<{ ok: boolean; layout?: Layout | null }>(`/api/backgrounds/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   fetchBackgroundPreviewUrl: async (name: string): Promise<string | null> => {
     const headers = new Headers({ 'X-Requested-With': 'esp32-hwm' });
     const pin = getSavedPin();
@@ -191,7 +201,13 @@ export function ensureWidgetFontsLoaded(
       const pin = getSavedPin();
       if (pin) headers.set('X-Pin', pin);
       const res = await fetch(`/api/fonts/file/${encodeURIComponent(faceKey)}`, { headers });
-      if (!res.ok) return;
+      if (res.status === 401) {
+        notifyUnauthorized();
+        throw new UnauthorizedError();
+      }
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       let styleEl = document.getElementById('esp32-custom-fonts') as HTMLStyleElement | null;
@@ -254,21 +270,6 @@ export function createWsClient(
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify(obj));
       }
-    },
-    reconnect() {
-      if (closed) return;
-      if (retryTimer !== null) {
-        clearTimeout(retryTimer);
-        retryTimer = null;
-      }
-      if (ws) {
-        ws.onopen = null;
-        ws.onclose = null;
-        ws.onmessage = null;
-        ws.close();
-        ws = null;
-      }
-      connect();
     },
     close() {
       closed = true;

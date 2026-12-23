@@ -287,16 +287,16 @@ pub struct Screen3Data {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct TickMsg {
+pub struct TickMsg<'a> {
     pub t: &'static str,
     pub ts: u64,
     pub tz: i32,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
-    pub s1: HashMap<String, serde_json::Value>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub s2: Vec<[String; 2]>,
-    pub s3: Screen3Data,
-    pub sd: Vec<serde_json::Value>,
+    pub s1: &'a HashMap<String, serde_json::Value>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub s2: &'a [[String; 2]],
+    pub s3: &'a Screen3Data,
+    pub sd: [serde_json::Value; 11],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -360,6 +360,8 @@ pub struct SdGetMsg<'a> {
     pub t: &'static str,
     pub f: &'a str,
     pub off: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tail: Option<u32>,
     pub seq: u16,
 }
 
@@ -368,6 +370,8 @@ pub struct SdChunkMsg {
     pub t: String,
     pub seq: u16,
     pub off: u64,
+    #[serde(default)]
+    pub sz: Option<u64>,
     pub d: String,
     pub crc: u8,
 }
