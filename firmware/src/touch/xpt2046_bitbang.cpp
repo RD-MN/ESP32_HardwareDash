@@ -115,9 +115,9 @@ void Xpt2046Touch::indev_read_cb(lv_indev_t* /*indev*/, lv_indev_data_t* data) {
 
     uint16_t rx = 0, ry = 0, rz = 0;
     if (g_touch_instance->read_raw(rx, ry, rz)) {
-        // On CYD (rotation=3), XPT2046 raw Y (0x91) maps inverted to 320px X and raw X (0xD1) maps to 240px Y
+        // On CYD (rotation=3), XPT2046 raw Y (0x91) maps inverted to 320px X and raw X (0xD1) maps inverted to 240px Y
         int16_t px = map_clamp(ry, g_touch_instance->cal_.tx_min, g_touch_instance->cal_.tx_max, SCREEN_W - 1, 0);
-        int16_t py = map_clamp(rx, g_touch_instance->cal_.ty_min, g_touch_instance->cal_.ty_max, 0, SCREEN_H - 1);
+        int16_t py = map_clamp(rx, g_touch_instance->cal_.ty_min, g_touch_instance->cal_.ty_max, SCREEN_H - 1, 0);
 
         if (!g_touch_instance->pressing_) {
             g_touch_instance->pressing_ = true;
