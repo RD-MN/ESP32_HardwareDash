@@ -228,6 +228,14 @@ fn sleep_or_shutdown(dur: Duration, shutdown: &AtomicBool) -> bool {
     shutdown.load(Ordering::Relaxed)
 }
 
+fn alternate_baud(baud: u32) -> u32 {
+    if baud == 115_200 {
+        460_800
+    } else {
+        115_200
+    }
+}
+
 fn open_and_handshake(
     port_name: &str,
     baud: u32,
@@ -305,6 +313,7 @@ pub fn spawn_serial_worker(
                     CfgSetMsg {
                         t: "cfg_set",
                         seq: 0,
+                        baud: c.baud_rate,
                         dim_sec: c.dim_sec,
                         off_sec: c.off_sec,
                         bri: c.bri,
@@ -315,7 +324,7 @@ pub fn spawn_serial_worker(
             };
 
             let candidates = find_candidate_ports(preferred_port.as_deref());
-            let mut connected_session: Option<(Box<dyn SerialPort>, HelloAck, String)> = None;
+            let mut connected_session: Option<(Box<dyn SerialPort>, HelloAck, String, u32)> = None;
             let now = Instant::now();
             probe_cooldowns.retain(|_, until| *until > now);
 
@@ -326,11 +335,26 @@ pub fn spawn_serial_worker(
                 if preferred_port.is_none() && probe_cooldowns.get(&port_name).is_some_and(|&u| u > now) {
                     continue;
                 }
-                match open_and_handshake(&port_name, baud, &shutdown) {
-                    Ok((port, ack)) => {
+                let alt_baud = alternate_baud(baud);
+                let probe_res = match open_and_handshake(&port_name, baud, &shutdown) {
+                    Ok((port, ack)) => Ok((port, ack, baud)),
+                    Err(e1) => {
+                        debug!("probe at {baud} failed on {port_name}: {e1}; trying {alt_baud}");
+                        if shutdown.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        open_and_handshake(&port_name, alt_baud, &shutdown)
+                            .map(|(port, ack)| (port, ack, alt_baud))
+                    }
+                };
+                match probe_res {
+                    Ok((port, ack, found_baud)) => {
                         probe_cooldowns.remove(&port_name);
-                        info!("connected to {} on {} (fw {})", ack.board, port_name, ack.fw);
-                        connected_session = Some((port, ack, port_name));
+                        info!(
+                            "connected to {} on {} @ {found_baud} baud (fw {})",
+                            ack.board, port_name, ack.fw
+                        );
+                        connected_session = Some((port, ack, port_name, found_baud));
                         break;
                     }
                     Err(e) => {
@@ -342,7 +366,7 @@ pub fn spawn_serial_worker(
                 }
             }
 
-            let Some((mut port, ack, port_name)) = connected_session else {
+            let Some((mut port, ack, port_name, connected_baud)) = connected_session else {
                 // Drain queued commands safely while disconnected
                 while let Ok(cmd) = rx.try_recv() {
                     match cmd {
@@ -395,14 +419,6 @@ pub fn spawn_serial_worker(
             let _ = ws_tx.send(crate::web::WsEvent::Status(status_snap));
             let _ = on_screen_from_device.send(ack.scr);
 
-            // Sync runtime config on connect
-            seq = seq.wrapping_add(1);
-            let mut init_cfg = cfg_snapshot;
-            init_cfg.seq = seq;
-            if let Ok(line) = frame_with_crc(&init_cfg) {
-                let _ = writeln!(port, "{line}");
-            }
-
             let Ok(clone) = port.try_clone() else {
                 warn!("failed to clone serial port handle for {port_name}");
                 let status_snap = {
@@ -418,6 +434,44 @@ pub fn spawn_serial_worker(
                 continue;
             };
             let mut reader = BufReader::new(clone);
+
+            // Sync runtime config on connect (and await ack so baud changes finish cleanly)
+            seq = seq.wrapping_add(1);
+            let mut init_cfg = cfg_snapshot;
+            init_cfg.seq = seq;
+            if let Ok(line) = frame_with_crc(&init_cfg) {
+                if writeln!(port, "{line}").is_ok() && port.flush().is_ok() {
+                    match await_ack(
+                        &mut reader,
+                        "cfg_ack",
+                        seq,
+                        Duration::from_millis(1500),
+                        &status,
+                        &on_screen_from_device,
+                    ) {
+                        Ok(Ok(())) => {
+                            if connected_baud != baud {
+                                info!("migrated ESP32 baud from {connected_baud} to {baud}; reconnecting");
+                                drop(reader);
+                                drop(port);
+                                if sleep_or_shutdown(Duration::from_millis(100), &shutdown) {
+                                    return;
+                                }
+                                continue;
+                            }
+                        }
+                        Ok(Err(e)) => {
+                            warn!("initial cfg_set rejected: {e}");
+                        }
+                        Err(e) => {
+                            warn!("initial cfg_set ack error: {e}");
+                        }
+                    }
+                }
+            }
+            if connected_baud != baud {
+                warn!("could not confirm baud switch from {connected_baud} to {baud}; continuing at {connected_baud}");
+            }
             let mut device_fonts: HashSet<String> = exec_font_ls(
                 &mut port,
                 &mut reader,
@@ -768,9 +822,25 @@ pub fn spawn_serial_worker(
                             seq = seq.wrapping_add(1);
                             c.seq = seq;
                             if let Ok(line) = frame_with_crc(&c) {
-                                if writeln!(port, "{line}").is_err() {
+                                if writeln!(port, "{line}").is_err() || port.flush().is_err() {
                                     broken = true;
                                     break;
+                                }
+                                match await_ack(
+                                    &mut reader,
+                                    "cfg_ack",
+                                    seq,
+                                    Duration::from_millis(1500),
+                                    &status,
+                                    &on_screen_from_device,
+                                ) {
+                                    Ok(Ok(())) => {}
+                                    Ok(Err(e)) => warn!("cfg_set rejected: {e}"),
+                                    Err(io_err) => {
+                                        warn!("cfg_set serial error: {io_err}");
+                                        broken = true;
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -890,6 +960,7 @@ pub fn spawn_serial_worker(
                             }
                         }
                         SerialCommand::Reconnect => {
+                            let _ = sleep_or_shutdown(Duration::from_millis(100), &shutdown);
                             broken = true;
                             break;
                         }

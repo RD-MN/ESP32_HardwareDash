@@ -102,7 +102,7 @@ export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }:
           <span class="pill">Pinned to Screen 2: {config.pinned_sensors.length}/24</span>
           <input
             type="search"
-            placeholder="Filter sensor or hardware..."
+            placeholder="Filter sensors..."
             value={search}
             onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
             style={{ flex: '1 1 180px', maxWidth: '260px', width: '100%' }}

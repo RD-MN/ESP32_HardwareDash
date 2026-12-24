@@ -49,7 +49,7 @@
 ## Características y Arquitectura
 
 - **3 Pantallas Táctiles en el ESP32:** Panel editable (`Pantalla 1`), lista de sensores fijados (`Pantalla 2`, hasta 24 filas) y monitor de red estilo Administrador de Tareas (`Pantalla 3`).
-- **Protocolo Serie NDJSON + CRC-8/MAXIM:** Velocidad por defecto de `460800` baudios (`115200` se puede seleccionar, actualmente es un problema conocido; consulta [Problemas Conocidos y Límites de Verificación](#problemas-conocidos-y-límites-de-verificación)) con autodetección CH340/CP210x/FTDI, handshake `hello`/`hello_ack` y transferencias confirmadas por ACK.
+- **Protocolo Serie NDJSON + CRC-8/MAXIM:** Velocidad por defecto de `460800` baudios (soporta `115200` con sincronización dinámica y detección automática alternativa) con autodetección CH340/CP210x/FTDI, handshake `hello`/`hello_ack` y transferencias confirmadas por ACK.
 - **Editor Visual en Vivo (Pantalla 1):** Arrastra, redimensiona, ajusta a grilla, vincula sensores con el constructor intuitivo **Display Format** (prefijo, decimales, sufijo, chips de unidad y vista previa), elige tamaños de fuente personalizados (`8–64 px`), estilos **Bold** / *Italic* y fuentes de Windows (rasterizadas a `.bin` LVGL en LittleFS `/fonts/`), configura umbrales de color y usa fondos en flash (`Slate`, `Obsidian Gold`), color sólido o hasta `10` fondos subidos a la microSD (`/bg/*.bin`) hasta 24 widgets, guardando en LittleFS (`/layout.json`).
 - **Registro Circular ("Bucle") en microSD de 2 GB y Visor Fluido:** Escribe archivos CSV rotativos de 4 MB con tope de `1800 MB` y `events.log` rotativo de `1 MB`, borrando automáticamente los más antiguos y sin bloquear si no hay tarjeta SD. `Log Viewer` carga los últimos `64 KB` sin interrumpir la telemetría en vivo del ESP32.
 - **Retroiluminación y Reposo Controlados por Serie:** Atenúa el PWM y pone el panel ILI9341 en reposo (`DISPOFF`/`SLPIN`) cuando dejan de llegar datos del host, sirviendo como indicador visual de desconexión.
@@ -138,7 +138,7 @@ Pestañas de la Web UI:
 2. **All Sensors:** Lista completa de LibreHardwareMonitor ordenada con **CPU** y **GPU** al principio, filtro de búsqueda, botón `Copy Key` y `Pin S2` para fijar filas en Pantalla 2.
 3. **Screen 1 Editor:** Editor visual con ajuste a grilla (`1/4/8 px`), barra de widgets (`label`, `arc`, `bar`, `sparkline`, `clock`, `panel`, máx. 24), constructor intuitivo **Display Format** (prefijo, decimales, sufijo, chips de unidad, vista previa y plantilla avanzada colapsable), tamaños de fuente personalizados (`8–64 px`), catálogo de fuentes de Windows + estilos **B** / *I* sincronizados a LittleFS (`/fonts/`, hasta `160 KB` por fuente), previsualización en vivo (`150 ms`), fondos integrados (`Slate`, `Obsidian Gold`), color sólido, hasta `10` fondos personalizados en microSD (`Cover` / `Contain`), `Reset Default` y `Save to ESP32`.
 4. **Log Viewer:** Permite elegir entre `Telemetry` (`log_*.csv`) y `Events` (`events.log` / `events.prev.log`), carga los últimos `64 KB` de forma rápida (con botón **Load Full File** si está recortado), muestra tablas formateadas con fecha/hora local y actualiza incrementos cada **5 segundos** sin congelar la pantalla del ESP32.
-5. **Settings & SD Logs:** Configuración de puerto COM (muestra puertos desconectados guardados como `(offline)`), baudios (`460800` por defecto; `115200` es un problema conocido), frecuencia de sondeo, adaptador/unidad de red, tiempos/brillo de retroiluminación, intervalo de SD, `Allow LAN` (`0.0.0.0:8787`, requiere reiniciar; exige un `LAN PIN` de 4–8 dígitos con bloqueo tras 5 intentos), `Run on Startup` (Programador de Tareas COM con retraso de `5s` y reconciliación de ruta), descarga completa de CSV/logs y `Wipe SD Card`.
+5. **Settings & SD Logs:** Configuración de puerto COM (muestra puertos desconectados guardados como `(offline)`), baudios (`460800` / `115200`), frecuencia de sondeo, adaptador/unidad de red, tiempos/brillo de retroiluminación, intervalo de SD, `Allow LAN` (`0.0.0.0:8787`, requiere reiniciar; exige un `LAN PIN` de 4–8 dígitos con bloqueo tras 5 intentos), `Run on Startup` (Programador de Tareas COM con retraso de `5s` y reconciliación de ruta), descarga completa de CSV/logs y `Wipe SD Card`.
 
 ### Registro Circular en microSD
 
@@ -182,34 +182,31 @@ El flujo de GitHub Actions en [`.github/workflows/ci.yml`](.github/workflows/ci.
 
 CI no ejecuta pruebas end-to-end en navegador, sondeo real de sensores en `lhm-bridge`, ejecución del instalador de Windows ni pruebas sobre hardware físico ESP32.
 
-### Pruebas Manuales (`v2.0.6`)
+### Pruebas Manuales (`v2.0.6`–`v2.0.7`)
 
-**Entorno de prueba:** `v2.0.6` en `Windows 11 Pro` (compilación `26300`), `ESP32-2432S028R` de un solo USB-C (táctil resistivo), microSD de `2 GB` en FAT32 y `460800` baudios.
+**Entorno de prueba:** `Windows 11 Pro` (compilación `26300`), `ESP32-2432S028R` de un solo USB-C (táctil resistivo), microSD de `2 GB` en FAT32 y `460800` baudios (con prueba de ida y vuelta a `115200` en `v2.0.7`).
 
 En ese entorno, probé y verifiqué:
 
 - Flasheo del firmware al ESP32 y salida de pantalla.
 - Las tres pantallas del ESP32, navegación táctil resistiva y reposo/reactivación de pantalla por serie.
-- Todas las páginas de la Web UI (Display Mirror, All Sensors, Screen 1 Editor, Log Viewer, Settings & SD Logs).
-- Edición en Screen 1 Editor para mover elementos, editar etiquetas y cambiar fuentes y fondos.
+- Todas las páginas de la Web UI (Display Mirror, All Sensors, Screen 1 Editor, Log Viewer, Settings & SD Logs) en `1280×900` y `390×844` sin errores HTTP.
+- Edición en Screen 1 Editor para mover elementos, editar etiquetas y cambiar fuentes y fondos; en `v2.0.7`, verifiqué el selector `SensorPicker` agrupado por componente (valores en vivo, búsqueda, `Escape`), vista previa en vivo con una clave de 55 caracteres en `+ bar`, estabilidad de `IntInput` durante ticks de telemetría y validación inline de `Min >= Max`.
 - Persistencia de diseños, fuentes, fondos y ajustes tras reiniciar el host y apagar/encender el ESP32.
 - Lecturas de sensores en vivo (el ESP32 muestra un valor de FPS, aunque no se verificó por separado si proviene exactamente de RTSS) y recuperación tras desconectar/reconectar USB, reiniciar el host y reiniciar el ESP32.
+- Cambio de ida y vuelta `460800` ↔ `115200` baudios reconectando correctamente (`~4 s` por sentido) con telemetría en vivo continua.
 - Registro en microSD, visor de logs, comportamiento ante tarjeta ausente o ilegible y `Wipe SD Card`.
 - Acceso LAN, protección por PIN y acceso solo local con `Allow LAN` desactivado.
 - `Run at Startup`.
-- Instalador de Windows, actualización en sitio conservando ajustes y desinstalación; también se ejecutaron directamente los binarios portables de la release sin descomprimir desde el `.zip`.
+- Instalador de Windows, actualización en sitio conservando ajustes, desinstalación y `ESP32_Hardware_Monitor_v2_Portable_win-x64.zip`.
 
 ### Problemas Conocidos y Límites de Verificación
 
-**Problemas conocidos (en curso, detectados en las pruebas manuales de `v2.0.6`):**
-
-- Cambiar la velocidad a `115200` baudios en Settings deja el ESP32 en pantalla negra (`460800` baudios funciona).
-- La asociación de sensores de widgets y/o los ajustes min/max en Screen 1 Editor no funcionan como se espera.
+No se observaron problemas críticos abiertos en la revisión de `v2.0.7`. Los problemas previos de `v2.0.6` (pantalla negra en `115200` baudios y asociación de sensores / min-max en Screen 1 Editor) quedaron corregidos en `v2.0.7`.
 
 **No probado en esta pasada:**
 
 - Rotación circular completa de `1800 MB` en microSD y pruebas de larga duración / desbordamiento de `millis()` a los `49.7` días.
-- Extracción y ejecución directa desde `ESP32_Hardware_Monitor_v2_Portable_win-x64.zip` (las pruebas usaron los binarios portables de la release).
 - Confirmación independiente de que el FPS mostrado provenga específicamente de memoria compartida de RTSS.
 - Otras versiones de Windows (como Windows 10) u otras revisiones de `ESP32-2432S028R` y variantes de ESP32.
 
@@ -220,6 +217,6 @@ En ese entorno, probé y verifiqué:
 > **Proyecto Hobby:** Desarrollado y mantenido como proyecto open-source personal con asistencia de IA y pruebas sobre hardware físico `ESP32-2432S028R`. Se entrega tal cual, sin garantías; revisa y prueba antes de depender de él para alertas térmicas.
 
 - **Contribuir:** Consulta [`CONTRIBUTING.md`](CONTRIBUTING.md) para requisitos de compilación y guía de PRs.
-- **Historial de Cambios:** Consulta [`CHANGELOG.md`](CHANGELOG.md) para ver el detalle desde `v2.0.6` hasta `v1.0.0`.
+- **Historial de Cambios:** Consulta [`CHANGELOG.md`](CHANGELOG.md) para ver el detalle desde `v2.0.7` hasta `v1.0.0`.
 - **Licencia del Proyecto:** [`MIT License`](LICENSE) © 2026 RD-MN.
 - **Licencias de Terceros:** Consulta [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) (`LibreHardwareMonitorLib` MPL-2.0, `LVGL` MIT, `arduino-esp32` LGPL-2.1, `TFT_eSPI`, `ArduinoJson`, crates Rust y paquetes Preact).

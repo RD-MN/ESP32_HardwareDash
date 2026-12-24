@@ -159,6 +159,9 @@ export function SettingsTab({ config, ports, nics, onSaveConfig, onSdWiped }: Pr
                 }
               >
                 <option value="auto">Auto (Active Physical)</option>
+                {draft.nic_mode && draft.nic_mode !== 'auto' && !nics.includes(draft.nic_mode) && (
+                  <option value={draft.nic_mode}>{draft.nic_mode} (offline)</option>
+                )}
                 {nics.map((n) => (
                   <option key={n} value={n}>{n}</option>
                 ))}
@@ -265,7 +268,7 @@ export function SettingsTab({ config, ports, nics, onSaveConfig, onSdWiped }: Pr
               <label>LAN PIN (4–8 digits)</label>
               <input
                 type="password"
-                placeholder={config.lan_pin_set ? 'PIN set (leave blank to keep)' : '4–8 digits (required for LAN)'}
+                placeholder={config.lan_pin_set ? 'PIN set (blank to keep)' : '4–8 digits (for LAN)'}
                 value={draft.lan_pin ?? ''}
                 onInput={(e) =>
                   setDraft({ ...draft, lan_pin: (e.target as HTMLInputElement).value || null })

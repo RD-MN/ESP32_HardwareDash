@@ -57,6 +57,9 @@ lv_text_align_t Screen1Main::select_align(const char* align) {
 }
 
 lv_obj_t* Screen1Main::init() {
+    if (!bindings_) {
+        bindings_ = static_cast<WidgetBinding*>(calloc(MAX_S1_WIDGETS, sizeof(WidgetBinding)));
+    }
     screen_ = lv_obj_create(nullptr);
     lv_obj_set_scrollable(screen_, false);
     lv_obj_set_style_pad_all(screen_, 0, 0);
@@ -72,11 +75,13 @@ lv_obj_t* Screen1Main::init() {
 }
 
 void Screen1Main::clear_widgets() {
-    for (uint8_t i = 0; i < binding_count_; ++i) {
-        if (bindings_[i].obj) {
-            lv_obj_delete(bindings_[i].obj);
-            bindings_[i].obj = nullptr;
-            bindings_[i].series = nullptr;
+    if (bindings_) {
+        for (uint8_t i = 0; i < binding_count_; ++i) {
+            if (bindings_[i].obj) {
+                lv_obj_delete(bindings_[i].obj);
+                bindings_[i].obj = nullptr;
+                bindings_[i].series = nullptr;
+            }
         }
     }
     binding_count_ = 0;
@@ -104,7 +109,7 @@ void Screen1Main::invalidate_sd_bg(const char* name_or_null) {
 }
 
 bool Screen1Main::apply_layout(JsonObjectConst layout_obj) {
-    if (!screen_ || layout_obj.isNull()) return false;
+    if (!screen_ || !bindings_ || layout_obj.isNull()) return false;
     JsonArrayConst widgets = layout_obj["widgets"].as<JsonArrayConst>();
     if (widgets.isNull()) return false;
 
@@ -299,6 +304,7 @@ void Screen1Main::format_value(const char* fmt, JsonVariantConst val, char* out,
 }
 
 void Screen1Main::update_telemetry(JsonObjectConst s1_data) {
+    if (!bindings_) return;
     for (uint8_t i = 0; i < binding_count_; ++i) {
         WidgetBinding& b = bindings_[i];
         if (!b.obj || !b.sensor[0]) continue;
@@ -307,7 +313,7 @@ void Screen1Main::update_telemetry(JsonObjectConst s1_data) {
 
         float fval = val.is<const char*>() ? strtof(val.as<const char*>(), nullptr) : val.as<float>();
         uint32_t col = resolve_threshold_color(b, fval);
-        int32_t ival = safe_float_to_i32(fval, false);
+        int32_t ival = safe_float_to_i32(fval, true);
 
         switch (b.kind) {
             case WidgetKind::LABEL: {
@@ -358,6 +364,7 @@ void Screen1Main::update_telemetry(JsonObjectConst s1_data) {
 }
 
 void Screen1Main::update_clock(uint8_t hour, uint8_t minute) {
+    if (!bindings_) return;
     if (hour == last_hour_ && minute == last_min_) return;
     last_hour_ = hour;
     last_min_ = minute;

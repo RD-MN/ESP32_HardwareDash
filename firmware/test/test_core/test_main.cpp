@@ -1,3 +1,4 @@
+#include "config.h"
 #include "display/backlight_fsm.h"
 #include "protocol/crc8.h"
 #include "protocol/frame_crc.h"
@@ -116,6 +117,13 @@ void test_screen1_format_safety(void) {
     TEST_ASSERT_EQUAL_STRING("Temp: ok", out);
 }
 
+void test_valid_serial_baud(void) {
+    TEST_ASSERT_TRUE(is_valid_serial_baud(460800UL));
+    TEST_ASSERT_TRUE(is_valid_serial_baud(115200UL));
+    TEST_ASSERT_FALSE(is_valid_serial_baud(9600UL));
+    TEST_ASSERT_FALSE(is_valid_serial_baud(0UL));
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -125,5 +133,6 @@ int main(int argc, char** argv) {
     RUN_TEST(test_backlight_fsm_rollover_latch);
     RUN_TEST(test_sd_filename_and_chunk_index);
     RUN_TEST(test_screen1_format_safety);
+    RUN_TEST(test_valid_serial_baud);
     return UNITY_END();
 }

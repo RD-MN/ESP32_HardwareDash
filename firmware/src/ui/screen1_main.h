@@ -33,7 +33,7 @@ private:
         lv_obj_t* obj = nullptr;
         lv_chart_series_t* series = nullptr;
         WidgetKind kind = WidgetKind::LABEL;
-        char sensor[32]{};
+        char sensor[128]{};
         char fmt[32]{};
         char static_text[32]{};
         uint32_t base_color = 0xFFFFFF;
@@ -58,7 +58,7 @@ private:
     char active_sd_bg_[28]{};
     LoadedFont loaded_fonts_[MAX_LOADED_FONTS]{};
     uint8_t loaded_font_count_ = 0;
-    WidgetBinding bindings_[MAX_S1_WIDGETS]{};
+    WidgetBinding* bindings_ = nullptr;
     uint8_t binding_count_ = 0;
     uint8_t last_hour_ = 255;
     uint8_t last_min_ = 255;

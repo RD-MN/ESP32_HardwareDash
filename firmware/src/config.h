@@ -5,12 +5,13 @@
 #include <stddef.h>
 
 // Firmware identity
-constexpr const char* FW_VERSION = "2.0.6";
+constexpr const char* FW_VERSION = "2.0.7";
 constexpr uint8_t PROTO_VERSION = 2;
 constexpr const char* BOARD_NAME = "ESP32-2432S028R";
 
 // Serial transport
 constexpr uint32_t SERIAL_BAUD = 460800;
+inline bool is_valid_serial_baud(uint32_t b) { return b == 115200UL || b == 460800UL; }
 constexpr size_t SERIAL_RX_HW_BUF = 8192;
 constexpr size_t SERIAL_LINE_MAX = 8192;
 
@@ -68,6 +69,7 @@ constexpr uint8_t MAX_S2_ROWS = 24;
 constexpr uint8_t NET_HISTORY_POINTS = 60;
 
 struct RuntimeConfig {
+    uint32_t baud = SERIAL_BAUD;
     uint16_t dim_sec = DEFAULT_DIM_SEC;
     uint16_t off_sec = DEFAULT_OFF_SEC;
     uint8_t bri = DEFAULT_BRI_PCT;

@@ -58,6 +58,23 @@ export function suggestFormatForSensor(sensorKey: string): string {
   return '{}';
 }
 
+export function suggestRangeForSensor(
+  sensorKey: string,
+  unit?: string
+): { min: number; max: number } | null {
+  const u = (unit ?? '').trim().toLowerCase();
+  const k = sensorKey.toLowerCase();
+  if (u === '%' || k.includes('percent') || k.includes('load')) return { min: 0, max: 100 };
+  if (u === '°c' || k.includes('temp')) return { min: 0, max: 100 };
+  if (u === 'rpm' || k.includes('rpm') || k.includes('fan')) return { min: 0, max: 3000 };
+  if (u === 'mhz' || k.includes('clock') || k.includes('mhz')) return { min: 0, max: 3500 };
+  if (u === 'w' || k.includes('watt') || k.includes('power')) return { min: 0, max: 350 };
+  if (u === 'fps' || k === 'fps') return { min: 0, max: 240 };
+  if (u === 'mb' || k === 'ram_used' || k === 'vram_used') return { min: 0, max: 32768 };
+  if (u === 'gb') return { min: 0, max: 64 };
+  return null;
+}
+
 export function previewFmt(fmt: string, liveVal: string | number | undefined): string {
   const sample: string | number = liveVal === undefined ? 42.5 : liveVal;
   if (typeof sample === 'string') {

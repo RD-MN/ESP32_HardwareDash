@@ -1,26 +1,42 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, ensureWidgetFontsLoaded } from '../api';
 import { DisplayCanvas } from '../components/DisplayCanvas';
+import { SensorPicker } from '../components/SensorPicker';
 import {
   buildFmt,
   parseFmt,
   previewFmt,
   suggestFormatForSensor,
+  suggestRangeForSensor,
   UNIT_CHIPS,
 } from '../utils/formatBuilder';
-import type { BgItem, BgPreset, FontFamilyItem, FontSize, Layout, Screen3Data, TextAlign, Widget, WidgetType } from '../types';
+import type {
+  BgItem,
+  BgPreset,
+  FontFamilyItem,
+  FontSize,
+  HardwareNode,
+  Layout,
+  Screen3Data,
+  SlotMapping,
+  TextAlign,
+  Widget,
+  WidgetType,
+} from '../types';
 
 interface Props {
   layout: Layout;
   layoutRev: number;
   s1Data: Record<string, string | number>;
+  liveValues: Record<string, number>;
+  slotMappings: Record<string, SlotMapping>;
   s3Data: Screen3Data;
   sparkHistories: Record<string, number[]>;
-  knownSensorKeys: string[];
   fonts: FontFamilyItem[];
   customBgUrl?: string | null;
   sdOk: boolean;
   connected: boolean;
+  onSubscribeAll: (en: boolean) => void;
   onBgChanged: () => void;
   onLayoutReplaced: (layout?: Layout | null) => void;
   onLivePreview: (layout: Layout) => void;
@@ -38,17 +54,85 @@ function snap(v: number, grid: number): number {
   return grid > 1 ? Math.round(v / grid) * grid : Math.round(v);
 }
 
+function IntInput({
+  value,
+  min,
+  max,
+  placeholder,
+  resetKey,
+  onCommit,
+}: {
+  value: number;
+  min?: number;
+  max?: number;
+  placeholder?: string;
+  resetKey?: string | null;
+  onCommit: (n: number) => void;
+}) {
+  const [text, setText] = useState(String(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) setText(String(value));
+  }, [value, focused, resetKey]);
+
+  return (
+    <input
+      type="number"
+      step={1}
+      min={min}
+      max={max}
+      placeholder={placeholder}
+      value={text}
+      onFocus={() => setFocused(true)}
+      onBlur={() => {
+        setFocused(false);
+        const raw = text.trim();
+        const n = raw === '' ? NaN : Number(raw);
+        if (Number.isFinite(n)) {
+          let next = Math.round(n);
+          if (min !== undefined) next = Math.max(min, next);
+          if (max !== undefined) next = Math.min(max, next);
+          setText(String(next));
+          onCommit(next);
+        } else {
+          setText(String(value));
+        }
+      }}
+      onInput={(e) => {
+        const raw = (e.target as HTMLInputElement).value;
+        setText(raw);
+        if (raw.trim() === '') return;
+        const n = Number(raw);
+        if (Number.isFinite(n)) {
+          let next = Math.round(n);
+          if (min !== undefined) next = Math.max(min, next);
+          if (max !== undefined) next = Math.min(max, next);
+          onCommit(next);
+        }
+      }}
+    />
+  );
+}
+
+function isRangeInvalid(w: Widget): boolean {
+  if (w.type !== 'arc' && w.type !== 'bar' && w.type !== 'sparkline') return false;
+  return (w.min ?? 0) >= (w.max ?? 100);
+}
+
 export function EditorTab({
   layout,
   layoutRev,
   s1Data,
+  liveValues,
+  slotMappings,
   s3Data,
   sparkHistories,
-  knownSensorKeys,
   fonts,
   customBgUrl,
   sdOk,
   connected,
+  onSubscribeAll,
   onBgChanged,
   onLayoutReplaced,
   onLivePreview,
@@ -56,6 +140,7 @@ export function EditorTab({
   onResetLayout,
 }: Props) {
   const [draft, setDraft] = useState<Layout>(layout);
+  const [sensorTree, setSensorTree] = useState<HardwareNode[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(layout.widgets[0]?.id ?? null);
   const [gridSnap, setGridSnap] = useState<number>(4);
   const [saving, setSaving] = useState(false);
@@ -78,13 +163,21 @@ export function EditorTab({
   useEffect(() => {
     const el = canvasHostRef.current;
     if (!el) return;
+    let rafId: number | null = null;
     const measure = () => {
-      if (el.clientWidth > 0) setHostWidth(el.clientWidth);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (el.clientWidth > 0) setHostWidth(el.clientWidth);
+      });
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, []);
 
   useEffect(() => {
@@ -98,6 +191,26 @@ export function EditorTab({
   useEffect(() => {
     setCustomSizeMode(false);
   }, [selectedId]);
+
+  useEffect(() => {
+    onSubscribeAll(true);
+    let active = true;
+    const load = async () => {
+      try {
+        const nodes = await api.sensors();
+        if (active) setSensorTree(nodes);
+      } catch {
+        // ignore transient errors
+      }
+    };
+    load();
+    const timer = window.setInterval(load, 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      onSubscribeAll(false);
+    };
+  }, [onSubscribeAll]);
 
   useEffect(() => {
     ensureWidgetFontsLoaded(draft.widgets, fonts);
@@ -198,14 +311,12 @@ export function EditorTab({
     );
   }, [layoutRev]);
 
-  const parseNumInput = (raw: string, onValid: (n: number) => void) => {
-    if (raw.trim() === '') return;
-    const n = Number(raw);
-    if (Number.isFinite(n)) onValid(n);
-  };
-
   const schedulePreview = (next: Layout) => {
     if (debounceRef.current !== null) clearTimeout(debounceRef.current);
+    if (next.widgets.some(isRangeInvalid)) {
+      debounceRef.current = null;
+      return;
+    }
     debounceRef.current = window.setTimeout(() => {
       debounceRef.current = null;
       onLivePreview(next);
@@ -217,6 +328,7 @@ export function EditorTab({
     schedulePreview(next);
   };
 
+  const hasInvalidRange = draft.widgets.some(isRangeInvalid);
   const selected = draft.widgets.find((w) => w.id === selectedId) ?? null;
 
   const updateWidget = (id: string, patch: Partial<Widget>) => {
@@ -338,6 +450,10 @@ export function EditorTab({
   };
 
   const saveToDevice = async () => {
+    if (hasInvalidRange) {
+      setStatusMsg('Fix widget Min/Max (Min must be < Max) before saving');
+      return;
+    }
     if (debounceRef.current !== null) {
       clearTimeout(debounceRef.current);
       debounceRef.current = null;
@@ -355,31 +471,6 @@ export function EditorTab({
       setSaving(false);
     }
   };
-
-  const allKeys = Array.from(
-    new Set([
-      'cpu_percent',
-      'cpu_temp',
-      'cpu_watt',
-      'gpu_percent',
-      'gpu_temp',
-      'gpu_watt',
-      'fps',
-      'ram_used',
-      'vram_used',
-      'gpu_clock',
-      'cpu_rpm',
-      'gpu_rpm',
-      'case_rpm',
-      'slot1',
-      'slot2',
-      'slot3',
-      'slot4',
-      'slot5',
-      'slot6',
-      ...knownSensorKeys,
-    ])
-  ).sort();
 
   return (
     <div class="editor-grid">
@@ -400,7 +491,7 @@ export function EditorTab({
               </select>
             </label>
             <button type="button" class="btn" disabled={saving} onClick={handleReset}>Reset Default</button>
-            <button type="button" class="btn primary" disabled={saving} onClick={saveToDevice}>
+            <button type="button" class="btn primary" disabled={saving || hasInvalidRange} onClick={saveToDevice}>
               {saving ? 'Saving...' : 'Save to ESP32'}
             </button>
           </div>
@@ -578,42 +669,42 @@ export function EditorTab({
             <div class="field-2col">
               <div class="field">
                 <label>X</label>
-                <input
-                  type="number"
+                <IntInput
                   value={selected.x}
-                  onInput={(e) =>
-                    parseNumInput((e.target as HTMLInputElement).value, (n) => updateWidget(selected.id, { x: n }))
-                  }
+                  min={0}
+                  max={320}
+                  resetKey={selected.id}
+                  onCommit={(n) => updateWidget(selected.id, { x: n })}
                 />
               </div>
               <div class="field">
                 <label>Y</label>
-                <input
-                  type="number"
+                <IntInput
                   value={selected.y}
-                  onInput={(e) =>
-                    parseNumInput((e.target as HTMLInputElement).value, (n) => updateWidget(selected.id, { y: n }))
-                  }
+                  min={0}
+                  max={226}
+                  resetKey={selected.id}
+                  onCommit={(n) => updateWidget(selected.id, { y: n })}
                 />
               </div>
               <div class="field">
                 <label>Width</label>
-                <input
-                  type="number"
+                <IntInput
                   value={selected.w}
-                  onInput={(e) =>
-                    parseNumInput((e.target as HTMLInputElement).value, (n) => updateWidget(selected.id, { w: n }))
-                  }
+                  min={8}
+                  max={320}
+                  resetKey={selected.id}
+                  onCommit={(n) => updateWidget(selected.id, { w: n })}
                 />
               </div>
               <div class="field">
                 <label>Height</label>
-                <input
-                  type="number"
+                <IntInput
                   value={selected.h}
-                  onInput={(e) =>
-                    parseNumInput((e.target as HTMLInputElement).value, (n) => updateWidget(selected.id, { h: n }))
-                  }
+                  min={8}
+                  max={226}
+                  resetKey={selected.id}
+                  onCommit={(n) => updateWidget(selected.id, { h: n })}
                 />
               </div>
             </div>
@@ -621,10 +712,14 @@ export function EditorTab({
             {selected.type !== 'clock' && selected.type !== 'panel' && (
               <div class="field">
                 <label>Sensor Binding</label>
-                <select
-                  value={selected.sensor ?? ''}
-                  onChange={(e) => {
-                    const nextSensor = (e.target as HTMLSelectElement).value || undefined;
+                <SensorPicker
+                  value={selected.sensor}
+                  allowStatic={selected.type === 'label'}
+                  tree={sensorTree}
+                  liveValues={liveValues}
+                  s1Data={s1Data}
+                  slotMappings={slotMappings}
+                  onChange={(nextSensor, unit) => {
                     if (selected.type === 'label' && nextSensor) {
                       const prevSensor = selected.sensor;
                       const prevFmt = selected.fmt ?? '{}';
@@ -636,16 +731,32 @@ export function EditorTab({
                         sensor: nextSensor,
                         ...(shouldSuggest ? { fmt: suggestFormatForSensor(nextSensor) } : {}),
                       });
+                    } else if (
+                      (selected.type === 'arc' ||
+                        selected.type === 'bar' ||
+                        selected.type === 'sparkline') &&
+                      nextSensor
+                    ) {
+                      const curMin = selected.min ?? 0;
+                      const curMax = selected.max ?? 100;
+                      const prevSuggested = selected.sensor
+                        ? suggestRangeForSensor(selected.sensor)
+                        : null;
+                      const isDefaultRange = curMin === 0 && curMax === 100;
+                      const matchesPrevSuggested =
+                        prevSuggested !== null &&
+                        curMin === prevSuggested.min &&
+                        curMax === prevSuggested.max;
+                      const nextRange = suggestRangeForSensor(nextSensor, unit);
+                      updateWidget(selected.id, {
+                        sensor: nextSensor,
+                        ...(nextRange && (isDefaultRange || matchesPrevSuggested) ? nextRange : {}),
+                      });
                     } else {
                       updateWidget(selected.id, { sensor: nextSensor });
                     }
                   }}
-                >
-                  <option value="">(Static Text)</option>
-                  {allKeys.map((k) => (
-                    <option key={k} value={k}>{k}</option>
-                  ))}
-                </select>
+                />
               </div>
             )}
 
@@ -823,17 +934,13 @@ export function EditorTab({
                         <option value="custom">Custom...</option>
                       </select>
                       {isCustom && (
-                        <input
-                          type="number"
+                        <IntInput
                           min={8}
                           max={64}
                           value={curSize}
                           placeholder="8–64"
-                          onInput={(e) =>
-                            parseNumInput((e.target as HTMLInputElement).value, (n) =>
-                              updateWidget(selected.id, { font: clamp(Math.round(n), 8, 64) })
-                            )
-                          }
+                          resetKey={selected.id}
+                          onCommit={(n) => updateWidget(selected.id, { font: clamp(n, 8, 64) })}
                         />
                       )}
                     </div>
@@ -902,32 +1009,31 @@ export function EditorTab({
             </div>
 
             {(selected.type === 'arc' || selected.type === 'bar' || selected.type === 'sparkline') && (
-              <div class="field-2col">
-                <div class="field">
-                  <label>Min</label>
-                  <input
-                    type="number"
-                    value={selected.min ?? 0}
-                    onInput={(e) =>
-                      parseNumInput((e.target as HTMLInputElement).value, (n) =>
-                        updateWidget(selected.id, { min: n })
-                      )
-                    }
-                  />
+              <>
+                <div class="field-2col">
+                  <div class="field">
+                    <label>Min</label>
+                    <IntInput
+                      value={selected.min ?? 0}
+                      resetKey={selected.id}
+                      onCommit={(n) => updateWidget(selected.id, { min: n })}
+                    />
+                  </div>
+                  <div class="field">
+                    <label>Max</label>
+                    <IntInput
+                      value={selected.max ?? 100}
+                      resetKey={selected.id}
+                      onCommit={(n) => updateWidget(selected.id, { max: n })}
+                    />
+                  </div>
                 </div>
-                <div class="field">
-                  <label>Max</label>
-                  <input
-                    type="number"
-                    value={selected.max ?? 100}
-                    onInput={(e) =>
-                      parseNumInput((e.target as HTMLInputElement).value, (n) =>
-                        updateWidget(selected.id, { max: n })
-                      )
-                    }
-                  />
-                </div>
-              </div>
+                {isRangeInvalid(selected) && (
+                  <div style={{ color: 'var(--red)', fontSize: '12px', marginTop: '-4px', marginBottom: '8px' }}>
+                    Min must be less than Max.
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}

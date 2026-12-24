@@ -117,6 +117,8 @@ bool StorageManager::load_config(RuntimeConfig& cfg) {
         return false;
     }
 
+    uint32_t b = doc["baud"] | cfg.baud;
+    if (is_valid_serial_baud(b)) cfg.baud = b;
     cfg.dim_sec = doc["dim_sec"] | cfg.dim_sec;
     cfg.off_sec = doc["off_sec"] | cfg.off_sec;
     cfg.bri = doc["bri"] | cfg.bri;
@@ -133,6 +135,7 @@ bool StorageManager::load_config(RuntimeConfig& cfg) {
 
 bool StorageManager::save_config(const RuntimeConfig& cfg) {
     JsonDocument doc;
+    doc["baud"] = is_valid_serial_baud(cfg.baud) ? cfg.baud : SERIAL_BAUD;
     doc["dim_sec"] = cfg.dim_sec;
     doc["off_sec"] = cfg.off_sec;
     doc["bri"] = cfg.bri;
