@@ -345,13 +345,15 @@ export function App() {
               layout={config.layout}
               layoutRev={layoutRev}
               s1Data={editorS1Data}
+              liveValues={liveValues}
+              slotMappings={config.slot_mappings}
               s3Data={s3Data}
               sparkHistories={sparkHistRef.current}
-              knownSensorKeys={Object.keys(liveValues)}
               fonts={fonts}
               customBgUrl={customBgUrl}
               sdOk={device.sd_ok}
               connected={device.connected}
+              onSubscribeAll={handleSubscribeAll}
               onBgChanged={handleServerLayoutOrBgChange}
               onLayoutReplaced={handleServerLayoutOrBgChange}
               onLivePreview={handleLivePreview}

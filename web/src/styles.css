@@ -304,6 +304,133 @@ input:focus, select:focus {
   color: var(--text);
 }
 
+.sensor-picker {
+  position: relative;
+  width: 100%;
+}
+
+.sensor-picker-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: oklch(0.14 0.015 255);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.sensor-picker-trigger:hover,
+.sensor-picker-trigger[aria-expanded='true'] {
+  border-color: var(--cyan);
+}
+
+.sensor-picker-trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.sensor-picker-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  background: oklch(0.16 0.018 255);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 18px 40px oklch(0 0 0 / 0.55);
+  overflow: hidden;
+}
+
+.sensor-picker-search {
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sensor-picker-search input {
+  width: 100%;
+}
+
+.sensor-picker-list {
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.sensor-picker-group-title {
+  position: sticky;
+  top: 0;
+  background: oklch(0.19 0.02 255);
+  color: var(--cyan);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 5px 10px;
+  border-top: 1px solid oklch(1 0 0 / 0.05);
+}
+
+.sensor-picker-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.sensor-picker-item:hover {
+  background: oklch(1 0 0 / 0.06);
+}
+
+.sensor-picker-item.active {
+  background: oklch(0.32 0.06 230 / 0.45);
+}
+
+.sensor-picker-item-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.sensor-picker-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sensor-picker-item-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sensor-picker-val {
+  font-size: 11.5px;
+  color: var(--cyan);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .sensor-table {
   width: 100%;
   border-collapse: collapse;

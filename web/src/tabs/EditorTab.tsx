@@ -1,26 +1,42 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, ensureWidgetFontsLoaded } from '../api';
 import { DisplayCanvas } from '../components/DisplayCanvas';
+import { SensorPicker } from '../components/SensorPicker';
 import {
   buildFmt,
   parseFmt,
   previewFmt,
   suggestFormatForSensor,
+  suggestRangeForSensor,
   UNIT_CHIPS,
 } from '../utils/formatBuilder';
-import type { BgItem, BgPreset, FontFamilyItem, FontSize, Layout, Screen3Data, TextAlign, Widget, WidgetType } from '../types';
+import type {
+  BgItem,
+  BgPreset,
+  FontFamilyItem,
+  FontSize,
+  HardwareNode,
+  Layout,
+  Screen3Data,
+  SlotMapping,
+  TextAlign,
+  Widget,
+  WidgetType,
+} from '../types';
 
 interface Props {
   layout: Layout;
   layoutRev: number;
   s1Data: Record<string, string | number>;
+  liveValues: Record<string, number>;
+  slotMappings: Record<string, SlotMapping>;
   s3Data: Screen3Data;
   sparkHistories: Record<string, number[]>;
-  knownSensorKeys: string[];
   fonts: FontFamilyItem[];
   customBgUrl?: string | null;
   sdOk: boolean;
   connected: boolean;
+  onSubscribeAll: (en: boolean) => void;
   onBgChanged: () => void;
   onLayoutReplaced: (layout?: Layout | null) => void;
   onLivePreview: (layout: Layout) => void;
@@ -108,13 +124,15 @@ export function EditorTab({
   layout,
   layoutRev,
   s1Data,
+  liveValues,
+  slotMappings,
   s3Data,
   sparkHistories,
-  knownSensorKeys,
   fonts,
   customBgUrl,
   sdOk,
   connected,
+  onSubscribeAll,
   onBgChanged,
   onLayoutReplaced,
   onLivePreview,
@@ -122,6 +140,7 @@ export function EditorTab({
   onResetLayout,
 }: Props) {
   const [draft, setDraft] = useState<Layout>(layout);
+  const [sensorTree, setSensorTree] = useState<HardwareNode[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(layout.widgets[0]?.id ?? null);
   const [gridSnap, setGridSnap] = useState<number>(4);
   const [saving, setSaving] = useState(false);
@@ -164,6 +183,26 @@ export function EditorTab({
   useEffect(() => {
     setCustomSizeMode(false);
   }, [selectedId]);
+
+  useEffect(() => {
+    onSubscribeAll(true);
+    let active = true;
+    const load = async () => {
+      try {
+        const nodes = await api.sensors();
+        if (active) setSensorTree(nodes);
+      } catch {
+        // ignore transient errors
+      }
+    };
+    load();
+    const timer = window.setInterval(load, 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      onSubscribeAll(false);
+    };
+  }, [onSubscribeAll]);
 
   useEffect(() => {
     ensureWidgetFontsLoaded(draft.widgets, fonts);
@@ -425,31 +464,6 @@ export function EditorTab({
     }
   };
 
-  const allKeys = Array.from(
-    new Set([
-      'cpu_percent',
-      'cpu_temp',
-      'cpu_watt',
-      'gpu_percent',
-      'gpu_temp',
-      'gpu_watt',
-      'fps',
-      'ram_used',
-      'vram_used',
-      'gpu_clock',
-      'cpu_rpm',
-      'gpu_rpm',
-      'case_rpm',
-      'slot1',
-      'slot2',
-      'slot3',
-      'slot4',
-      'slot5',
-      'slot6',
-      ...knownSensorKeys,
-    ])
-  ).sort();
-
   return (
     <div class="editor-grid">
       <div class="glass-card">
@@ -690,10 +704,14 @@ export function EditorTab({
             {selected.type !== 'clock' && selected.type !== 'panel' && (
               <div class="field">
                 <label>Sensor Binding</label>
-                <select
-                  value={selected.sensor ?? ''}
-                  onChange={(e) => {
-                    const nextSensor = (e.target as HTMLSelectElement).value || undefined;
+                <SensorPicker
+                  value={selected.sensor}
+                  allowStatic={selected.type === 'label'}
+                  tree={sensorTree}
+                  liveValues={liveValues}
+                  s1Data={s1Data}
+                  slotMappings={slotMappings}
+                  onChange={(nextSensor, unit) => {
                     if (selected.type === 'label' && nextSensor) {
                       const prevSensor = selected.sensor;
                       const prevFmt = selected.fmt ?? '{}';
@@ -705,16 +723,32 @@ export function EditorTab({
                         sensor: nextSensor,
                         ...(shouldSuggest ? { fmt: suggestFormatForSensor(nextSensor) } : {}),
                       });
+                    } else if (
+                      (selected.type === 'arc' ||
+                        selected.type === 'bar' ||
+                        selected.type === 'sparkline') &&
+                      nextSensor
+                    ) {
+                      const curMin = selected.min ?? 0;
+                      const curMax = selected.max ?? 100;
+                      const prevSuggested = selected.sensor
+                        ? suggestRangeForSensor(selected.sensor)
+                        : null;
+                      const isDefaultRange = curMin === 0 && curMax === 100;
+                      const matchesPrevSuggested =
+                        prevSuggested !== null &&
+                        curMin === prevSuggested.min &&
+                        curMax === prevSuggested.max;
+                      const nextRange = suggestRangeForSensor(nextSensor, unit);
+                      updateWidget(selected.id, {
+                        sensor: nextSensor,
+                        ...(nextRange && (isDefaultRange || matchesPrevSuggested) ? nextRange : {}),
+                      });
                     } else {
                       updateWidget(selected.id, { sensor: nextSensor });
                     }
                   }}
-                >
-                  <option value="">(Static Text)</option>
-                  {allKeys.map((k) => (
-                    <option key={k} value={k}>{k}</option>
-                  ))}
-                </select>
+                />
               </div>
             )}
 
