@@ -167,7 +167,7 @@ pub fn validate_layout(layout: &Layout) -> Result<(), String> {
                 w.id, w.x, w.y, w.w, w.h
             ));
         }
-        if w.sensor.as_deref().is_some_and(|s| s.len() > 64) {
+        if w.sensor.as_deref().is_some_and(|s| s.len() > 128) {
             return Err(format!("widget '{}' sensor name too long", w.id));
         }
         if w.fmt.as_deref().is_some_and(|s| s.len() > 64) {
@@ -553,6 +553,14 @@ mod tests {
             gt: f32::NAN,
             color: "#FF0000".into(),
         });
+        assert!(validate_layout(&l).is_err());
+
+        let mut l = default_v1_layout();
+        l.widgets[0].sensor = Some("s".repeat(90));
+        assert!(validate_layout(&l).is_ok());
+
+        let mut l = default_v1_layout();
+        l.widgets[0].sensor = Some("s".repeat(129));
         assert!(validate_layout(&l).is_err());
     }
 }

@@ -42,6 +42,7 @@ pub enum WsEvent {
 pub struct AppState {
     pub config_path: PathBuf,
     pub config: Arc<RwLock<AppConfig>>,
+    pub preview_layout: RwLock<Option<Layout>>,
     pub config_write_lock: tokio::sync::Mutex<()>,
     pub fonts: Arc<crate::assets::fonts::FontCatalog>,
     pub sensor_tree: RwLock<Vec<HardwareNode>>,
@@ -470,6 +471,7 @@ async fn put_layout(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     state.config.write().await.layout = layout.clone();
+    *state.preview_layout.write().await = None;
     let _ = state
         .serial_tx
         .send(SerialCommand::PushLayout(layout.clone()))
@@ -490,6 +492,7 @@ async fn post_layout_reset(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     state.config.write().await.layout = def.clone();
+    *state.preview_layout.write().await = None;
     let _ = state.serial_tx.send(SerialCommand::ResetLayout).await;
     Ok(Json(def))
 }
@@ -840,6 +843,7 @@ enum WsInbound {
     SubAll { en: bool },
     Scr { id: u8 },
     LayoutPreview { layout: Layout },
+    LayoutPreviewClear,
 }
 
 async fn ws_handler(
@@ -853,6 +857,7 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<AppState>) {
     let mut rx = state.ws_tx.subscribe();
     let mut sd_rx = state.shutdown_tx.subscribe();
     let mut sub_all = false;
+    let mut sent_preview = false;
 
     // Send initial device status immediately
     let init_status = WsEvent::Status(state.device_status.read().await.clone());
@@ -907,7 +912,13 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<AppState>) {
                                 WsInbound::LayoutPreview { layout }
                                     if validate_layout(&layout).is_ok() =>
                                 {
+                                    sent_preview = true;
+                                    *state.preview_layout.write().await = Some(layout.clone());
                                     let _ = state.serial_tx.try_send(SerialCommand::PreviewLayout(layout));
+                                }
+                                WsInbound::LayoutPreviewClear => {
+                                    sent_preview = false;
+                                    *state.preview_layout.write().await = None;
                                 }
                                 _ => {}
                             }
@@ -920,6 +931,9 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<AppState>) {
         }
     }
 
+    if sent_preview {
+        *state.preview_layout.write().await = None;
+    }
     if sub_all {
         state.all_sensors_subs.fetch_sub(1, Ordering::Relaxed);
     }
@@ -943,6 +957,7 @@ mod tests {
         Arc::new(AppState {
             config_path: std::env::temp_dir().join("esp32_hwm_test_cfg.json"),
             config: Arc::new(RwLock::new(cfg)),
+            preview_layout: RwLock::new(None),
             config_write_lock: tokio::sync::Mutex::new(()),
             fonts: Arc::new(crate::assets::fonts::FontCatalog::empty()),
             sensor_tree: RwLock::new(Vec::new()),
@@ -1172,6 +1187,7 @@ mod tests {
         let state = Arc::new(AppState {
             config_path: cfg_path.clone(),
             config: Arc::new(RwLock::new(cfg)),
+            preview_layout: RwLock::new(None),
             config_write_lock: tokio::sync::Mutex::new(()),
             fonts: Arc::new(crate::assets::fonts::FontCatalog::empty()),
             sensor_tree: RwLock::new(Vec::new()),

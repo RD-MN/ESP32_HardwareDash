@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, createWsClient, ensureWidgetFontsLoaded, onUnauthorized, setSavedPin, UnauthorizedError } from './api';
 import { EditorTab } from './tabs/EditorTab';
 import { LogViewerTab } from './tabs/LogViewerTab';
@@ -44,8 +44,11 @@ export function App() {
   const [fonts, setFonts] = useState<FontFamilyItem[]>([]);
   const sparkHistRef = useRef<Record<string, number[]>>(Object.create(null));
   const wsRef = useRef<ReturnType<typeof createWsClient> | null>(null);
+  const activeLayoutRef = useRef<Layout | null>(null);
 
   const effectiveLayout = previewLayout ?? config?.layout ?? null;
+  activeLayoutRef.current = effectiveLayout;
+  const editorS1Data = useMemo(() => ({ ...liveValues, ...s1Data }), [liveValues, s1Data]);
   const activeBg = effectiveLayout?.bg ?? '';
   useEffect(() => {
     let active = true;
@@ -176,6 +179,20 @@ export function App() {
             sparkHistRef.current[k] = [...arr.slice(-29), v];
           }
         }
+        const activeLayout = activeLayoutRef.current;
+        if (activeLayout) {
+          for (const w of activeLayout.widgets) {
+            if (w.type === 'sparkline' && w.sensor && !Object.hasOwn(ev.s1, w.sensor)) {
+              const v = Object.hasOwn(ev.values, w.sensor) ? ev.values[w.sensor] : undefined;
+              if (typeof v === 'number' && Number.isFinite(v)) {
+                const arr = Object.hasOwn(sparkHistRef.current, w.sensor)
+                  ? sparkHistRef.current[w.sensor]
+                  : [];
+                sparkHistRef.current[w.sensor] = [...arr.slice(-29), v];
+              }
+            }
+          }
+        }
       }
     }, setWsOpen);
     wsRef.current = client;
@@ -271,7 +288,10 @@ export function App() {
               type="button"
               class={`tab-btn ${tab === key ? 'active' : ''}`}
               onClick={() => {
-                if (tab === 'editor' && key !== 'editor') setPreviewLayout(null);
+                if (tab === 'editor' && key !== 'editor') {
+                  setPreviewLayout(null);
+                  wsRef.current?.send({ t: 'layout_preview_clear' });
+                }
                 setTab(key);
               }}
             >
@@ -302,7 +322,7 @@ export function App() {
             <MirrorTab
               device={device}
               layout={previewLayout ?? config.layout}
-              s1Data={s1Data}
+              s1Data={previewLayout ? editorS1Data : s1Data}
               s2Rows={s2Rows}
               s3Data={s3Data}
               downHistory={downHist}
@@ -324,7 +344,7 @@ export function App() {
             <EditorTab
               layout={config.layout}
               layoutRev={layoutRev}
-              s1Data={s1Data}
+              s1Data={editorS1Data}
               s3Data={s3Data}
               sparkHistories={sparkHistRef.current}
               knownSensorKeys={Object.keys(liveValues)}

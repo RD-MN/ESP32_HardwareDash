@@ -34,24 +34,46 @@ fn format_slot(val: f64, fmt: &str) -> String {
     }
 }
 
-fn build_s1_payload(cfg: &AppConfig, snap: &SensorSnapshot) -> HashMap<String, serde_json::Value> {
+fn insert_s1_key(
+    cfg: &AppConfig,
+    snap: &SensorSnapshot,
+    s1: &mut HashMap<String, serde_json::Value>,
+    key: &str,
+) {
+    if key.is_empty() || s1.contains_key(key) {
+        return;
+    }
+    if let Some(mapping) = cfg.slot_mappings.get(key) {
+        if mapping.source == "STATIC_TEXT" {
+            s1.insert(key.to_string(), serde_json::json!(mapping.format));
+        } else {
+            let v = snap.values.get(&mapping.source).copied().unwrap_or(0.0);
+            s1.insert(
+                key.to_string(),
+                serde_json::json!(format_slot(v, &mapping.format).replace('|', "")),
+            );
+        }
+    } else if let Some(v) = snap.values.get(key) {
+        s1.insert(key.to_string(), serde_json::json!(v));
+    }
+}
+
+fn build_s1_payload(
+    cfg: &AppConfig,
+    preview: Option<&crate::protocol::Layout>,
+    snap: &SensorSnapshot,
+) -> HashMap<String, serde_json::Value> {
     let mut s1 = HashMap::new();
     for w in &cfg.layout.widgets {
-        let Some(key) = w.sensor.as_deref().filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        if let Some(mapping) = cfg.slot_mappings.get(key) {
-            if mapping.source == "STATIC_TEXT" {
-                s1.insert(key.to_string(), serde_json::json!(mapping.format));
-            } else {
-                let v = snap.values.get(&mapping.source).copied().unwrap_or(0.0);
-                s1.insert(
-                    key.to_string(),
-                    serde_json::json!(format_slot(v, &mapping.format).replace('|', "")),
-                );
+        if let Some(key) = w.sensor.as_deref() {
+            insert_s1_key(cfg, snap, &mut s1, key);
+        }
+    }
+    if let Some(p) = preview {
+        for w in &p.widgets {
+            if let Some(key) = w.sensor.as_deref() {
+                insert_s1_key(cfg, snap, &mut s1, key);
             }
-        } else if let Some(v) = snap.values.get(key) {
-            s1.insert(key.to_string(), serde_json::json!(v));
         }
     }
     s1
@@ -73,16 +95,55 @@ fn build_s2_payload(cfg: &AppConfig, snap: &SensorSnapshot) -> Vec<[String; 2]> 
         .collect()
 }
 
-fn required_extra_hw(cfg: &AppConfig) -> Vec<String> {
+fn is_core_sensor_key(key: &str) -> bool {
+    matches!(
+        key,
+        "cpu_percent"
+            | "cpu_temp"
+            | "cpu_watt"
+            | "gpu_percent"
+            | "gpu_temp"
+            | "gpu_watt"
+            | "fps"
+            | "ram_used"
+            | "vram_used"
+            | "gpu_clock"
+            | "cpu_rpm"
+            | "gpu_rpm"
+            | "case_rpm"
+            | "slot1"
+            | "slot2"
+            | "slot3"
+            | "slot4"
+            | "slot5"
+            | "slot6"
+    ) || key.starts_with("total_memory_")
+        || key.starts_with("ethernet_")
+        || key.starts_with("wi-fi_")
+}
+
+fn required_extra_hw(cfg: &AppConfig, preview: Option<&crate::protocol::Layout>) -> Vec<String> {
     let mut extra = vec!["Motherboard".to_string()];
-    let uses_storage = cfg.pinned_sensors.iter().any(|p| {
+    let mut needs_extra = cfg.pinned_sensors.iter().any(|p| {
         p.key.contains("nvme")
             || p.key.contains("ssd")
             || p.key.contains("hdd")
             || p.key.contains("disk")
     });
-    if uses_storage {
+    if !needs_extra {
+        let preview_widgets = preview.map(|l| l.widgets.as_slice()).unwrap_or(&[]);
+        needs_extra = cfg
+            .layout
+            .widgets
+            .iter()
+            .chain(preview_widgets.iter())
+            .filter_map(|w| w.sensor.as_deref())
+            .filter(|k| !k.is_empty())
+            .any(|k| !is_core_sensor_key(k));
+    }
+    if needs_extra {
         extra.push("Storage".to_string());
+        extra.push("Controller".to_string());
     }
     extra
 }
@@ -134,6 +195,7 @@ fn main() {
     let state = Arc::new(AppState {
         config_path: cfg_path.clone(),
         config: shared_cfg.clone(),
+        preview_layout: RwLock::new(None),
         config_write_lock: tokio::sync::Mutex::new(()),
         fonts: font_catalog.clone(),
         sensor_tree: RwLock::new(Vec::new()),
@@ -183,9 +245,10 @@ fn main() {
                     let mut provider = LhmSidecarProvider::new();
                     let mut net_tracker = NetworkTracker::default();
                     while !sd_poll.load(Ordering::Relaxed) {
+                        let preview_snap = st.preview_layout.read().await.clone();
                         let (poll_ms, extra_hw) = {
                             let cfg = st.config.read().await;
-                            (cfg.poll_ms, required_extra_hw(&cfg))
+                            (cfg.poll_ms, required_extra_hw(&cfg, preview_snap.as_ref()))
                         };
                         let active_scr = st.device_status.read().await.active_screen;
                         let ws_subs = st.all_sensors_subs.load(Ordering::Relaxed);
@@ -209,7 +272,7 @@ fn main() {
                                 let (s1, s2, s3) = {
                                     let cfg = st.config.read().await;
                                     (
-                                        build_s1_payload(&cfg, &snap),
+                                        build_s1_payload(&cfg, preview_snap.as_ref(), &snap),
                                         build_s2_payload(&cfg, &snap),
                                         net_tracker.select(&snap.nics, &cfg.nic_mode, &cfg.net_unit),
                                     )
@@ -326,4 +389,56 @@ fn main() {
     }
     shutdown.store(true, Ordering::Relaxed);
     let _ = serial_handle.join();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{default_v1_layout, Widget};
+
+    #[test]
+    fn preview_layout_sensors_included_in_s1_and_extra_hw() {
+        let cfg = AppConfig::default();
+        let mut preview = default_v1_layout();
+        preview.widgets.push(Widget {
+            id: "w_nvme_test".into(),
+            widget_type: "label".into(),
+            x: 0,
+            y: 0,
+            w: 60,
+            h: 20,
+            sensor: Some("samsung_ssd_980_pro_temperature".into()),
+            text: None,
+            fmt: Some("{:.1}°C".into()),
+            font: Some(14),
+            font_family: None,
+            bold: None,
+            italic: None,
+            font_bin: None,
+            align: None,
+            color: None,
+            track: None,
+            min: None,
+            max: None,
+            width: None,
+            vertical: None,
+            opa: None,
+            border: None,
+            radius: None,
+            thresholds: Vec::new(),
+        });
+
+        let extra = required_extra_hw(&cfg, Some(&preview));
+        assert!(extra.contains(&"Storage".to_string()));
+        assert!(extra.contains(&"Controller".to_string()));
+
+        let mut snap = SensorSnapshot::default();
+        snap.values
+            .insert("samsung_ssd_980_pro_temperature".into(), 43.5);
+        let s1 = build_s1_payload(&cfg, Some(&preview), &snap);
+        assert_eq!(
+            s1.get("samsung_ssd_980_pro_temperature"),
+            Some(&serde_json::json!(43.5))
+        );
+    }
 }

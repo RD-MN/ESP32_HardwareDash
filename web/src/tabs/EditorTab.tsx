@@ -38,6 +38,72 @@ function snap(v: number, grid: number): number {
   return grid > 1 ? Math.round(v / grid) * grid : Math.round(v);
 }
 
+function IntInput({
+  value,
+  min,
+  max,
+  placeholder,
+  resetKey,
+  onCommit,
+}: {
+  value: number;
+  min?: number;
+  max?: number;
+  placeholder?: string;
+  resetKey?: string | null;
+  onCommit: (n: number) => void;
+}) {
+  const [text, setText] = useState(String(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) setText(String(value));
+  }, [value, focused, resetKey]);
+
+  return (
+    <input
+      type="number"
+      step={1}
+      min={min}
+      max={max}
+      placeholder={placeholder}
+      value={text}
+      onFocus={() => setFocused(true)}
+      onBlur={() => {
+        setFocused(false);
+        const raw = text.trim();
+        const n = raw === '' ? NaN : Number(raw);
+        if (Number.isFinite(n)) {
+          let next = Math.round(n);
+          if (min !== undefined) next = Math.max(min, next);
+          if (max !== undefined) next = Math.min(max, next);
+          setText(String(next));
+          onCommit(next);
+        } else {
+          setText(String(value));
+        }
+      }}
+      onInput={(e) => {
+        const raw = (e.target as HTMLInputElement).value;
+        setText(raw);
+        if (raw.trim() === '') return;
+        const n = Number(raw);
+        if (Number.isFinite(n)) {
+          let next = Math.round(n);
+          if (min !== undefined) next = Math.max(min, next);
+          if (max !== undefined) next = Math.min(max, next);
+          onCommit(next);
+        }
+      }}
+    />
+  );
+}
+
+function isRangeInvalid(w: Widget): boolean {
+  if (w.type !== 'arc' && w.type !== 'bar' && w.type !== 'sparkline') return false;
+  return (w.min ?? 0) >= (w.max ?? 100);
+}
+
 export function EditorTab({
   layout,
   layoutRev,
@@ -198,14 +264,12 @@ export function EditorTab({
     );
   }, [layoutRev]);
 
-  const parseNumInput = (raw: string, onValid: (n: number) => void) => {
-    if (raw.trim() === '') return;
-    const n = Number(raw);
-    if (Number.isFinite(n)) onValid(n);
-  };
-
   const schedulePreview = (next: Layout) => {
     if (debounceRef.current !== null) clearTimeout(debounceRef.current);
+    if (next.widgets.some(isRangeInvalid)) {
+      debounceRef.current = null;
+      return;
+    }
     debounceRef.current = window.setTimeout(() => {
       debounceRef.current = null;
       onLivePreview(next);
@@ -217,6 +281,7 @@ export function EditorTab({
     schedulePreview(next);
   };
 
+  const hasInvalidRange = draft.widgets.some(isRangeInvalid);
   const selected = draft.widgets.find((w) => w.id === selectedId) ?? null;
 
   const updateWidget = (id: string, patch: Partial<Widget>) => {
@@ -338,6 +403,10 @@ export function EditorTab({
   };
 
   const saveToDevice = async () => {
+    if (hasInvalidRange) {
+      setStatusMsg('Fix widget Min/Max (Min must be < Max) before saving');
+      return;
+    }
     if (debounceRef.current !== null) {
       clearTimeout(debounceRef.current);
       debounceRef.current = null;
@@ -400,7 +469,7 @@ export function EditorTab({
               </select>
             </label>
             <button type="button" class="btn" disabled={saving} onClick={handleReset}>Reset Default</button>
-            <button type="button" class="btn primary" disabled={saving} onClick={saveToDevice}>
+            <button type="button" class="btn primary" disabled={saving || hasInvalidRange} onClick={saveToDevice}>
               {saving ? 'Saving...' : 'Save to ESP32'}
             </button>
           </div>
@@ -578,42 +647,42 @@ export function EditorTab({
             <div class="field-2col">
               <div class="field">
                 <label>X</label>
-                <input
-                  type="number"
+                <IntInput
                   value={selected.x}
-                  onInput={(e) =>
-                    parseNumInput((e.target as HTMLInputElement).value, (n) => updateWidget(selected.id, { x: n }))
-                  }
+                  min={0}
+                  max={320}
+                  resetKey={selected.id}
+                  onCommit={(n) => updateWidget(selected.id, { x: n })}
                 />
               </div>
               <div class="field">
                 <label>Y</label>
-                <input
-                  type="number"
+                <IntInput
                   value={selected.y}
-                  onInput={(e) =>
-                    parseNumInput((e.target as HTMLInputElement).value, (n) => updateWidget(selected.id, { y: n }))
-                  }
+                  min={0}
+                  max={226}
+                  resetKey={selected.id}
+                  onCommit={(n) => updateWidget(selected.id, { y: n })}
                 />
               </div>
               <div class="field">
                 <label>Width</label>
-                <input
-                  type="number"
+                <IntInput
                   value={selected.w}
-                  onInput={(e) =>
-                    parseNumInput((e.target as HTMLInputElement).value, (n) => updateWidget(selected.id, { w: n }))
-                  }
+                  min={8}
+                  max={320}
+                  resetKey={selected.id}
+                  onCommit={(n) => updateWidget(selected.id, { w: n })}
                 />
               </div>
               <div class="field">
                 <label>Height</label>
-                <input
-                  type="number"
+                <IntInput
                   value={selected.h}
-                  onInput={(e) =>
-                    parseNumInput((e.target as HTMLInputElement).value, (n) => updateWidget(selected.id, { h: n }))
-                  }
+                  min={8}
+                  max={226}
+                  resetKey={selected.id}
+                  onCommit={(n) => updateWidget(selected.id, { h: n })}
                 />
               </div>
             </div>
@@ -823,17 +892,13 @@ export function EditorTab({
                         <option value="custom">Custom...</option>
                       </select>
                       {isCustom && (
-                        <input
-                          type="number"
+                        <IntInput
                           min={8}
                           max={64}
                           value={curSize}
                           placeholder="8–64"
-                          onInput={(e) =>
-                            parseNumInput((e.target as HTMLInputElement).value, (n) =>
-                              updateWidget(selected.id, { font: clamp(Math.round(n), 8, 64) })
-                            )
-                          }
+                          resetKey={selected.id}
+                          onCommit={(n) => updateWidget(selected.id, { font: clamp(n, 8, 64) })}
                         />
                       )}
                     </div>
@@ -902,32 +967,31 @@ export function EditorTab({
             </div>
 
             {(selected.type === 'arc' || selected.type === 'bar' || selected.type === 'sparkline') && (
-              <div class="field-2col">
-                <div class="field">
-                  <label>Min</label>
-                  <input
-                    type="number"
-                    value={selected.min ?? 0}
-                    onInput={(e) =>
-                      parseNumInput((e.target as HTMLInputElement).value, (n) =>
-                        updateWidget(selected.id, { min: n })
-                      )
-                    }
-                  />
+              <>
+                <div class="field-2col">
+                  <div class="field">
+                    <label>Min</label>
+                    <IntInput
+                      value={selected.min ?? 0}
+                      resetKey={selected.id}
+                      onCommit={(n) => updateWidget(selected.id, { min: n })}
+                    />
+                  </div>
+                  <div class="field">
+                    <label>Max</label>
+                    <IntInput
+                      value={selected.max ?? 100}
+                      resetKey={selected.id}
+                      onCommit={(n) => updateWidget(selected.id, { max: n })}
+                    />
+                  </div>
                 </div>
-                <div class="field">
-                  <label>Max</label>
-                  <input
-                    type="number"
-                    value={selected.max ?? 100}
-                    onInput={(e) =>
-                      parseNumInput((e.target as HTMLInputElement).value, (n) =>
-                        updateWidget(selected.id, { max: n })
-                      )
-                    }
-                  />
-                </div>
-              </div>
+                {isRangeInvalid(selected) && (
+                  <div style={{ color: 'var(--red)', fontSize: '12px', marginTop: '-4px', marginBottom: '8px' }}>
+                    Min must be less than Max.
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}
