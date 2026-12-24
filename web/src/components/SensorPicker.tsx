@@ -23,7 +23,49 @@ interface PickerOption {
 interface PickerGroup {
   id: string;
   title: string;
+  searchHint: string;
   options: PickerOption[];
+}
+
+const VIRTUAL_ADAPTER_TOKENS = [
+  'virtual',
+  'vpn',
+  'loopback',
+  'pseudo',
+  'vmware',
+  'isatap',
+  'bluetooth',
+  'wsl',
+  'veth',
+  'hyper-v',
+  'npcap',
+  'pcap',
+  'wan',
+  'filter',
+  'qos packet scheduler',
+  'lightweight',
+  'wfp ',
+  'kernel',
+  'depurador',
+  '*',
+  'tun',
+  'tap',
+] as const;
+
+function isVirtualNetworkAdapter(name: string): boolean {
+  const low = name.trim().toLowerCase();
+  return !low || VIRTUAL_ADAPTER_TOKENS.some((tok) => low.includes(tok));
+}
+
+function hwSearchKeywords(hwType: string): string {
+  if (hwType === 'Cpu') return 'cpu processor';
+  if (hwType.startsWith('Gpu')) return 'gpu graphics video vram';
+  if (hwType === 'Memory') return 'ram memory mem';
+  if (hwType === 'Network') return 'network net wifi wi-fi ethernet internet lan';
+  if (hwType === 'Storage') return 'disk drive ssd nvme hdd storage';
+  if (hwType === 'Motherboard') return 'motherboard mobo board fan fans';
+  if (hwType === 'Controller') return 'controller fan pump aio';
+  return hwType.toLowerCase();
 }
 
 const QUICK_ALIASES: { key: string; label: string; unit: string }[] = [
@@ -44,13 +86,13 @@ const QUICK_ALIASES: { key: string; label: string; unit: string }[] = [
 
 const SLOT_KEYS = ['slot1', 'slot2', 'slot3', 'slot4', 'slot5', 'slot6'] as const;
 
-function hwGroupRank(hwType: string): number {
-  if (hwType === 'Cpu') return 0;
-  if (hwType.startsWith('Gpu')) return 1;
-  if (hwType === 'Memory') return 2;
-  if (hwType === 'Network') return 3;
-  if (hwType === 'Storage') return 4;
-  if (hwType === 'Motherboard') return 5;
+function hwGroupRank(node: HardwareNode): number {
+  if (node.hw_type === 'Cpu') return 0;
+  if (node.hw_type.startsWith('Gpu')) return 1;
+  if (node.hw_type === 'Memory') return 2;
+  if (node.hw_type === 'Network') return isVirtualNetworkAdapter(node.hw) ? 7 : 3;
+  if (node.hw_type === 'Storage') return 4;
+  if (node.hw_type === 'Motherboard') return 5;
   return 6;
 }
 
@@ -58,7 +100,11 @@ function hwGroupLabel(node: HardwareNode): string {
   if (node.hw_type === 'Cpu') return `CPU — ${node.hw}`;
   if (node.hw_type.startsWith('Gpu')) return `GPU — ${node.hw}`;
   if (node.hw_type === 'Memory') return `RAM / Memory — ${node.hw}`;
-  if (node.hw_type === 'Network') return `Network — ${node.hw}`;
+  if (node.hw_type === 'Network') {
+    return isVirtualNetworkAdapter(node.hw)
+      ? `Virtual / Filter Network — ${node.hw}`
+      : `Network — ${node.hw}`;
+  }
   if (node.hw_type === 'Storage') return `Disk — ${node.hw}`;
   if (node.hw_type === 'Motherboard') return `Motherboard & Fans — ${node.hw}`;
   return `${node.hw_type} — ${node.hw}`;
@@ -173,10 +219,12 @@ export function SensorPicker({
       }),
     ];
 
-    const out: PickerGroup[] = [{ id: 'quick', title: 'Quick / Common', options: quickOpts }];
+    const out: PickerGroup[] = [
+      { id: 'quick', title: 'Quick / Common', searchHint: 'quick common aliases slots', options: quickOpts },
+    ];
 
     const sortedNodes = [...tree].sort(
-      (a, b) => hwGroupRank(a.hw_type) - hwGroupRank(b.hw_type) || a.hw.localeCompare(b.hw)
+      (a, b) => hwGroupRank(a) - hwGroupRank(b) || a.hw.localeCompare(b.hw)
     );
     for (const node of sortedNodes) {
       if (!node.sensors.length) continue;
@@ -186,6 +234,7 @@ export function SensorPicker({
       out.push({
         id: `${node.hw_type}:${node.hw}`,
         title: hwGroupLabel(node),
+        searchHint: hwSearchKeywords(node.hw_type),
         options: sortedSensors.map((s) => ({
           key: s.key,
           label: s.name,
@@ -213,7 +262,7 @@ export function SensorPicker({
     if (!q) return groups;
     return groups
       .map((g) => {
-        const groupMatch = g.title.toLowerCase().includes(q);
+        const groupMatch = g.title.toLowerCase().includes(q) || g.searchHint.includes(q);
         const options = groupMatch
           ? g.options
           : g.options.filter(

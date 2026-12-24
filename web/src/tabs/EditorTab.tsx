@@ -163,13 +163,21 @@ export function EditorTab({
   useEffect(() => {
     const el = canvasHostRef.current;
     if (!el) return;
+    let rafId: number | null = null;
     const measure = () => {
-      if (el.clientWidth > 0) setHostWidth(el.clientWidth);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (el.clientWidth > 0) setHostWidth(el.clientWidth);
+      });
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, []);
 
   useEffect(() => {
