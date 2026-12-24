@@ -323,6 +323,7 @@ pub struct LayoutResetMsg {
 pub struct CfgSetMsg {
     pub t: &'static str,
     pub seq: u16,
+    pub baud: u32,
     pub dim_sec: u16,
     pub off_sec: u16,
     pub bri: u8,
@@ -487,6 +488,7 @@ mod tests {
         let cfg = CfgSetMsg {
             t: "cfg_set",
             seq: 7,
+            baud: 460_800,
             dim_sec: 30,
             off_sec: 60,
             bri: 100,

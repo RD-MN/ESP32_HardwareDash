@@ -430,6 +430,7 @@ async fn put_config(
     let fw_cfg = CfgSetMsg {
         t: "cfg_set",
         seq: 0,
+        baud: new_cfg.baud_rate,
         dim_sec: new_cfg.dim_sec,
         off_sec: new_cfg.off_sec,
         bri: new_cfg.bri,

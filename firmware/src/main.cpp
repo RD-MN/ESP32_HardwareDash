@@ -31,11 +31,12 @@ void on_ui_screen_changed(uint8_t scr_id) {
 } // namespace
 
 void setup() {
-    Serial.setRxBufferSize(SERIAL_RX_HW_BUF);
-    Serial.begin(SERIAL_BAUD);
-
     g_storage.init();
     g_storage.load_config(g_cfg);
+    if (!is_valid_serial_baud(g_cfg.baud)) g_cfg.baud = SERIAL_BAUD;
+
+    Serial.setRxBufferSize(SERIAL_RX_HW_BUF);
+    Serial.begin(g_cfg.baud);
 
     g_bl_fsm.configure(g_cfg.dim_sec, g_cfg.off_sec, g_cfg.bri, g_cfg.dim_bri);
     g_bl_fsm.reset_boot(millis());

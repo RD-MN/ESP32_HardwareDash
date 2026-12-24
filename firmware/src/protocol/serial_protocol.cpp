@@ -408,6 +408,12 @@ void SerialProtocol::handle_cfg_set(const char* raw, size_t len, JsonDocument& d
         return;
     }
     bl_->on_serial_rx(millis());
+    uint32_t new_baud = doc["baud"] | cfg_->baud;
+    if (!is_valid_serial_baud(new_baud)) {
+        new_baud = cfg_->baud;
+    }
+    bool baud_changed = (new_baud != cfg_->baud);
+    cfg_->baud = new_baud;
     cfg_->dim_sec = doc["dim_sec"] | cfg_->dim_sec;
     cfg_->off_sec = doc["off_sec"] | cfg_->off_sec;
     cfg_->bri = doc["bri"] | cfg_->bri;
@@ -419,6 +425,13 @@ void SerialProtocol::handle_cfg_set(const char* raw, size_t len, JsonDocument& d
     bl_->configure(cfg_->dim_sec, cfg_->off_sec, cfg_->bri, cfg_->dim_bri);
     bool saved = storage_->save_config(*cfg_);
     send_ack("cfg_ack", seq, saved);
+    if (baud_changed && saved) {
+        Serial.flush();
+        delay(50);
+        Serial.updateBaudRate(cfg_->baud);
+        rx_len_ = 0;
+        rx_overflow_ = false;
+    }
 }
 
 void SerialProtocol::handle_sd_get(JsonDocument& doc) {
