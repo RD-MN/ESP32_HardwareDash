@@ -1,4 +1,4 @@
-import type { AppConfig, BgListResponse, FontFamilyItem, HardwareNode, Layout, SdFileEntry, StatusResponse } from './types';
+import type { AppConfig, BgListResponse, FontFamilyItem, HardwareNode, Layout, SdFileEntry, StatusResponse, UiDensity, UiSettings, UiTheme } from './types';
 
 const PIN_KEY = 'esp32_hwm_lan_pin';
 
@@ -79,6 +79,32 @@ export const api = {
   getConfig: () => apiFetch<AppConfig>('/api/config'),
   putConfig: (cfg: AppConfig) =>
     apiFetch<AppConfig>('/api/config', { method: 'PUT', body: JSON.stringify(cfg) }),
+  getUi: () => apiFetch<UiSettings>('/api/ui'),
+  putUi: (ui: { theme: UiTheme; density: UiDensity; bg_scrim: number }) =>
+    apiFetch<UiSettings>('/api/ui', { method: 'PUT', body: JSON.stringify(ui) }),
+  uploadWebUiBackground: (data_b64: string) =>
+    apiFetch<UiSettings>('/api/ui/background', {
+      method: 'POST',
+      body: JSON.stringify({ data_b64 }),
+    }),
+  deleteWebUiBackground: () =>
+    apiFetch<UiSettings>('/api/ui/background', { method: 'DELETE' }),
+  fetchWebUiBackgroundUrl: async (rev: number): Promise<string | null> => {
+    const headers = new Headers({ 'X-Requested-With': 'esp32-hwm' });
+    const pin = getSavedPin();
+    if (pin) headers.set('X-Pin', pin);
+    const res = await fetch(`/api/ui/background?rev=${encodeURIComponent(String(rev))}`, {
+      headers,
+      cache: 'no-store',
+    });
+    if (res.status === 401) {
+      notifyUnauthorized();
+      throw new UnauthorizedError();
+    }
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return URL.createObjectURL(blob);
+  },
   putLayout: (layout: Layout) =>
     apiFetch<Layout>('/api/layout', { method: 'PUT', body: JSON.stringify(layout) }),
   resetLayout: () => apiFetch<Layout>('/api/layout/reset', { method: 'POST' }),
