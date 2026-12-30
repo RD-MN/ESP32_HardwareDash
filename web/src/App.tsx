@@ -308,7 +308,9 @@ export function App() {
     setConfig({ ...saved, ui: normalizedUi });
   };
 
-  const handleUpdateUi = async (patch: Partial<Pick<UiSettings, 'theme' | 'density' | 'bg_scrim'>>) => {
+  const handleUpdateUi = async (
+    patch: Partial<Pick<UiSettings, 'theme' | 'density' | 'bg_scrim' | 'corners' | 'card_opacity'>>
+  ) => {
     const prev = ui;
     const optimistic: UiSettings = normalizeUiSettings({ ...prev, ...patch, bg_rev: prev.bg_rev });
     setUi(optimistic);
@@ -320,6 +322,8 @@ export function App() {
           theme: optimistic.theme,
           density: optimistic.density,
           bg_scrim: optimistic.bg_scrim,
+          corners: optimistic.corners,
+          card_opacity: optimistic.card_opacity,
         })
       );
       setUi(saved);

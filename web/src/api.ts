@@ -1,4 +1,4 @@
-import type { AppConfig, BgListResponse, FontFamilyItem, HardwareNode, Layout, SdFileEntry, StatusResponse, UiDensity, UiSettings, UiTheme } from './types';
+import type { AppConfig, BgListResponse, FontFamilyItem, HardwareNode, Layout, SdFileEntry, StatusResponse, UiCorners, UiDensity, UiSettings, UiTheme } from './types';
 
 const PIN_KEY = 'esp32_hwm_lan_pin';
 
@@ -80,7 +80,7 @@ export const api = {
   putConfig: (cfg: AppConfig) =>
     apiFetch<AppConfig>('/api/config', { method: 'PUT', body: JSON.stringify(cfg) }),
   getUi: () => apiFetch<UiSettings>('/api/ui'),
-  putUi: (ui: { theme: UiTheme; density: UiDensity; bg_scrim: number }) =>
+  putUi: (ui: { theme: UiTheme; density: UiDensity; bg_scrim: number; corners: UiCorners; card_opacity: number }) =>
     apiFetch<UiSettings>('/api/ui', { method: 'PUT', body: JSON.stringify(ui) }),
   uploadWebUiBackground: (data_b64: string) =>
     apiFetch<UiSettings>('/api/ui/background', {

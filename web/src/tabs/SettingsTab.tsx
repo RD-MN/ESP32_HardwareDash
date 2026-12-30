@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, UnauthorizedError } from '../api';
-import type { AppConfig, PortInfo, UiDensity, UiSettings, UiTheme } from '../types';
-import { applyUiToDom, DEFAULT_UI, UI_THEMES } from '../utils/appearance';
+import type { AppConfig, PortInfo, UiCorners, UiDensity, UiSettings, UiTheme } from '../types';
+import { applyUiToDom, DEFAULT_UI, UI_CORNERS, UI_THEMES } from '../utils/appearance';
 
 interface Props {
   config: AppConfig;
@@ -9,7 +9,9 @@ interface Props {
   ports: PortInfo[];
   nics: string[];
   onSaveConfig: (cfg: AppConfig) => Promise<void>;
-  onUpdateUi: (patch: Partial<Pick<UiSettings, 'theme' | 'density' | 'bg_scrim'>>) => Promise<void>;
+  onUpdateUi: (
+    patch: Partial<Pick<UiSettings, 'theme' | 'density' | 'bg_scrim' | 'corners' | 'card_opacity'>>
+  ) => Promise<void>;
   onUiReplaced: (ui: UiSettings) => void;
   onSdWiped: (layout?: AppConfig['layout'] | null) => void;
 }
@@ -35,6 +37,7 @@ export function SettingsTab({
   const [bgFile, setBgFile] = useState<File | null>(null);
   const [bgBusy, setBgBusy] = useState(false);
   const [scrimDraft, setScrimDraft] = useState(ui.bg_scrim);
+  const [opacityDraft, setOpacityDraft] = useState(ui.card_opacity);
   const bgInputRef = useRef<HTMLInputElement>(null);
 
   const [sdMsg, setSdMsg] = useState<string | null>(null);
@@ -48,6 +51,10 @@ export function SettingsTab({
   useEffect(() => {
     setScrimDraft(ui.bg_scrim);
   }, [ui.bg_scrim]);
+
+  useEffect(() => {
+    setOpacityDraft(ui.card_opacity);
+  }, [ui.card_opacity]);
 
   const parseBoundedInt = (raw: string, min: number, max: number, onValid: (n: number) => void) => {
     if (raw.trim() === '') return;
@@ -78,7 +85,9 @@ export function SettingsTab({
     }
   };
 
-  const updateAppearance = async (patch: Partial<Pick<UiSettings, 'theme' | 'density' | 'bg_scrim'>>) => {
+  const updateAppearance = async (
+    patch: Partial<Pick<UiSettings, 'theme' | 'density' | 'bg_scrim' | 'corners' | 'card_opacity'>>
+  ) => {
     setUiErr(null);
     setUiMsg(null);
     try {
@@ -150,8 +159,11 @@ export function SettingsTab({
         theme: DEFAULT_UI.theme,
         density: DEFAULT_UI.density,
         bg_scrim: DEFAULT_UI.bg_scrim,
+        corners: DEFAULT_UI.corners,
+        card_opacity: DEFAULT_UI.card_opacity,
       });
       setScrimDraft(DEFAULT_UI.bg_scrim);
+      setOpacityDraft(DEFAULT_UI.card_opacity);
       setUiMsg('Appearance reset to defaults.');
     } catch (err) {
       if (!(err instanceof UnauthorizedError)) {
@@ -397,7 +409,7 @@ export function SettingsTab({
           </section>
         </div>
 
-        <div class="settings-footer" style={{ marginTop: '14px', padding: '12px 14px', background: 'var(--surface-2)' }}>
+        <div class="settings-footer" style={{ marginTop: '14px' }}>
           <div class="row">
             <button type="button" class="btn primary" onClick={save}>Save Settings</button>
             {msg && (
@@ -456,6 +468,21 @@ export function SettingsTab({
           </div>
         </div>
 
+        <div class="field" style={{ maxWidth: '300px' }}>
+          <label htmlFor="ui-corners">Corners</label>
+          <select
+            id="ui-corners"
+            value={ui.corners}
+            onChange={(e) => {
+              updateAppearance({ corners: (e.target as HTMLSelectElement).value as UiCorners });
+            }}
+          >
+            {UI_CORNERS.map((c) => (
+              <option key={c.id} value={c.id}>{c.label}</option>
+            ))}
+          </select>
+        </div>
+
         <div class="field">
           <label htmlFor="ui-bg-file">Custom Web UI Background</label>
           <span class="field-hint">
@@ -501,25 +528,59 @@ export function SettingsTab({
           </div>
         </div>
 
-        <div class="field" style={{ maxWidth: '380px', marginBottom: 0 }}>
-          <label htmlFor="ui-scrim">Background Scrim ({scrimDraft}%)</label>
-          <input
-            id="ui-scrim"
-            type="range"
-            min={40}
-            max={95}
-            value={scrimDraft}
-            onInput={(e) => {
-              const val = Number((e.target as HTMLInputElement).value);
-              setScrimDraft(val);
-              applyUiToDom({ theme: ui.theme, density: ui.density, bg_scrim: val });
-            }}
-            onChange={(e) => {
-              const val = Number((e.target as HTMLInputElement).value);
-              updateAppearance({ bg_scrim: val });
-            }}
-          />
-          <span class="field-hint">Dims the wallpaper behind opaque cards for readability.</span>
+        <div class="field-2col" style={{ marginBottom: 0 }}>
+          <div class="field" style={{ marginBottom: 0 }}>
+            <label htmlFor="ui-scrim">Background Dim ({scrimDraft}%)</label>
+            <input
+              id="ui-scrim"
+              type="range"
+              min={40}
+              max={95}
+              value={scrimDraft}
+              onInput={(e) => {
+                const val = Number((e.target as HTMLInputElement).value);
+                setScrimDraft(val);
+                applyUiToDom({
+                  theme: ui.theme,
+                  density: ui.density,
+                  bg_scrim: val,
+                  corners: ui.corners,
+                  card_opacity: opacityDraft,
+                });
+              }}
+              onChange={(e) => {
+                const val = Number((e.target as HTMLInputElement).value);
+                updateAppearance({ bg_scrim: val });
+              }}
+            />
+            <span class="field-hint">Darkens or lightens the wallpaper behind panels.</span>
+          </div>
+          <div class="field" style={{ marginBottom: 0 }}>
+            <label htmlFor="ui-card-opacity">Box Opacity ({opacityDraft}%)</label>
+            <input
+              id="ui-card-opacity"
+              type="range"
+              min={55}
+              max={100}
+              value={opacityDraft}
+              onInput={(e) => {
+                const val = Number((e.target as HTMLInputElement).value);
+                setOpacityDraft(val);
+                applyUiToDom({
+                  theme: ui.theme,
+                  density: ui.density,
+                  bg_scrim: scrimDraft,
+                  corners: ui.corners,
+                  card_opacity: val,
+                });
+              }}
+              onChange={(e) => {
+                const val = Number((e.target as HTMLInputElement).value);
+                updateAppearance({ card_opacity: val });
+              }}
+            />
+            <span class="field-hint">Lower values let a custom background show through panels.</span>
+          </div>
         </div>
 
         {(uiMsg || uiErr) && (

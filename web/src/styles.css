@@ -4,6 +4,8 @@
   --bg: #111418;
   --surface: #181c22;
   --surface-2: #1f242c;
+  --surface-rgb: 24 28 34;
+  --surface-2-rgb: 31 36 44;
   --input-bg: #111418;
   --border: #2e3540;
   --border-strong: #566275;
@@ -20,8 +22,9 @@
   --net-down: #38bdf8;
   --net-up: #c084fc;
   --scrim-rgb: 12 15 20;
-  --radius: 10px;
-  --radius-sm: 6px;
+  --radius: 14px;
+  --radius-sm: 8px;
+  --card-opacity: 1;
   --focus-width: 2px;
   --table-pad-y: 8px;
   --table-pad-x: 10px;
@@ -36,6 +39,8 @@
   --bg: #f3f4f6;
   --surface: #ffffff;
   --surface-2: #f6f8fa;
+  --surface-rgb: 255 255 255;
+  --surface-2-rgb: 246 248 250;
   --input-bg: #ffffff;
   --border: #d0d7de;
   --border-strong: #6e7781;
@@ -59,6 +64,8 @@
   --bg: #0d0d0f;
   --surface: #151518;
   --surface-2: #1c1c21;
+  --surface-rgb: 21 21 24;
+  --surface-2-rgb: 28 28 33;
   --input-bg: #0d0d0f;
   --border: #2f2b24;
   --border-strong: #6b5f49;
@@ -82,6 +89,8 @@
   --bg: #1e222a;
   --surface: #252a34;
   --surface-2: #2c323e;
+  --surface-rgb: 37 42 52;
+  --surface-2-rgb: 44 50 62;
   --input-bg: #1e222a;
   --border: #3b4252;
   --border-strong: #616e88;
@@ -105,6 +114,8 @@
   --bg: #000000;
   --surface: #0a0a0a;
   --surface-2: #141414;
+  --surface-rgb: 10 10 10;
+  --surface-2-rgb: 20 20 20;
   --input-bg: #000000;
   --border: #8a8a8a;
   --border-strong: #ffffff;
@@ -122,6 +133,21 @@
   --net-down: #7dd3fc;
   --net-up: #f0abfc;
   --scrim-rgb: 0 0 0;
+}
+
+[data-corners='sharp'] {
+  --radius: 6px;
+  --radius-sm: 4px;
+}
+
+[data-corners='rounded'] {
+  --radius: 14px;
+  --radius-sm: 8px;
+}
+
+[data-corners='soft'] {
+  --radius: 20px;
+  --radius-sm: 12px;
 }
 
 [data-density='compact'] {
@@ -193,7 +219,7 @@ html.has-webui-bg body::after {
   justify-content: space-between;
   padding: 10px 14px;
   border-radius: var(--radius);
-  background: var(--surface);
+  background: rgb(var(--surface-rgb) / var(--card-opacity, 1));
   border: 1px solid var(--border);
   margin-bottom: 16px;
 }
@@ -278,7 +304,7 @@ html.has-webui-bg body::after {
 }
 
 .card {
-  background: var(--surface);
+  background: rgb(var(--surface-rgb) / var(--card-opacity, 1));
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 16px;
@@ -286,7 +312,7 @@ html.has-webui-bg body::after {
 }
 
 .card-inset {
-  background: var(--surface-2);
+  background: rgb(var(--surface-2-rgb) / var(--card-opacity, 1));
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 10px 14px;
@@ -428,7 +454,7 @@ input[type='color'] {
   margin: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--surface-2);
+  background: rgb(var(--surface-2-rgb) / var(--card-opacity, 1));
 }
 
 .spec-list dt,
@@ -499,9 +525,9 @@ input[type='color'] {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 12px 16px;
-  border-radius: var(--radius);
-  background: var(--surface);
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: rgb(var(--surface-2-rgb) / var(--card-opacity, 1));
   border: 1px solid var(--border);
 }
 

@@ -79,12 +79,15 @@ export interface PinnedSensor {
 
 export type UiTheme = 'slate_dark' | 'clean_light' | 'obsidian_gold' | 'nord_graphite' | 'high_contrast';
 export type UiDensity = 'comfortable' | 'compact';
+export type UiCorners = 'sharp' | 'rounded' | 'soft';
 
 export interface UiSettings {
   theme: UiTheme;
   density: UiDensity;
   bg_scrim: number;
   bg_rev: number;
+  corners: UiCorners;
+  card_opacity: number;
 }
 
 export interface AppConfig {
