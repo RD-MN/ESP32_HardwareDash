@@ -23,6 +23,26 @@ pub struct PinnedSensor {
     pub unit: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiSettings {
+    pub theme: String,
+    pub density: String,
+    pub bg_scrim: u8,
+    pub bg_rev: u64,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            theme: "slate_dark".into(),
+            density: "comfortable".into(),
+            bg_scrim: 75,
+            bg_rev: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -40,6 +60,7 @@ pub struct AppConfig {
     pub lan_pin: Option<String>,
     pub port: u16,
     pub run_on_startup: bool,
+    pub ui: UiSettings,
     pub pinned_sensors: Vec<PinnedSensor>,
     pub slot_mappings: HashMap<String, SlotMapping>,
     pub layout: Layout,
@@ -121,6 +142,7 @@ impl Default for AppConfig {
             lan_pin: None,
             port: 8787,
             run_on_startup: false,
+            ui: UiSettings::default(),
             pinned_sensors,
             slot_mappings,
             layout: default_v1_layout(),
@@ -177,8 +199,33 @@ pub fn is_valid_lan_pin(pin: &str) -> bool {
     (4..=8).contains(&pin.len()) && pin.bytes().all(|b| b.is_ascii_digit())
 }
 
+pub fn is_valid_ui_theme(theme: &str) -> bool {
+    matches!(
+        theme,
+        "slate_dark" | "clean_light" | "obsidian_gold" | "nord_graphite" | "high_contrast"
+    )
+}
+
+pub fn is_valid_ui_density(density: &str) -> bool {
+    matches!(density, "comfortable" | "compact")
+}
+
+pub fn validate_ui_settings(ui: &UiSettings) -> Result<(), String> {
+    if !is_valid_ui_theme(&ui.theme) {
+        return Err(format!("invalid ui.theme '{}'", ui.theme));
+    }
+    if !is_valid_ui_density(&ui.density) {
+        return Err(format!("invalid ui.density '{}'", ui.density));
+    }
+    if !(40..=95).contains(&ui.bg_scrim) {
+        return Err("ui.bg_scrim must be between 40 and 95".into());
+    }
+    Ok(())
+}
+
 pub fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
     crate::protocol::validate_layout(&cfg.layout)?;
+    validate_ui_settings(&cfg.ui)?;
     if cfg.port == 0 {
         return Err("port must be non-zero".into());
     }
@@ -315,24 +362,23 @@ fn atomic_replace(tmp: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::rename(tmp, dst)
 }
 
-pub fn save_config(path: &Path, cfg: &AppConfig) -> std::io::Result<()> {
-    let _guard = SAVE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
 
+    let stem = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!("config.{}.{seq}.tmp", std::process::id()));
-    let data = serde_json::to_string_pretty(cfg)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let tmp = parent.join(format!("{stem}.{}.{seq}.tmp", std::process::id()));
 
     {
         let mut f = std::fs::File::create(&tmp)?;
-        if let Err(e) = f.write_all(data.as_bytes()).and_then(|()| f.sync_all()) {
+        if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
             drop(f);
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
@@ -344,6 +390,15 @@ pub fn save_config(path: &Path, cfg: &AppConfig) -> std::io::Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+pub fn save_config(path: &Path, cfg: &AppConfig) -> std::io::Result<()> {
+    let _guard = SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let data = serde_json::to_string_pretty(cfg)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    write_file_atomic(path, data.as_bytes())
 }
 
 #[cfg(test)]
@@ -403,5 +458,47 @@ mod tests {
         assert!(dir.join("config.json.bak").exists());
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn legacy_config_without_ui_gets_defaults_and_validates_ui() {
+        let legacy: AppConfig = serde_json::from_str(r#"{"bri":90}"#).unwrap();
+        assert_eq!(legacy.ui, UiSettings::default());
+        assert_eq!(legacy.ui.theme, "slate_dark");
+        assert_eq!(legacy.ui.density, "comfortable");
+        assert_eq!(legacy.ui.bg_scrim, 75);
+        assert_eq!(legacy.ui.bg_rev, 0);
+
+        let bad_theme = UiSettings {
+            theme: "neon_purple".into(),
+            ..UiSettings::default()
+        };
+        assert!(validate_ui_settings(&bad_theme).is_err());
+
+        let bad_density = UiSettings {
+            density: "huge".into(),
+            ..UiSettings::default()
+        };
+        assert!(validate_ui_settings(&bad_density).is_err());
+
+        let low_scrim = UiSettings {
+            bg_scrim: 39,
+            ..UiSettings::default()
+        };
+        assert!(validate_ui_settings(&low_scrim).is_err());
+
+        let high_scrim = UiSettings {
+            bg_scrim: 96,
+            ..UiSettings::default()
+        };
+        assert!(validate_ui_settings(&high_scrim).is_err());
+
+        let valid = UiSettings {
+            theme: "obsidian_gold".into(),
+            density: "compact".into(),
+            bg_scrim: 95,
+            bg_rev: 2,
+        };
+        assert!(validate_ui_settings(&valid).is_ok());
     }
 }

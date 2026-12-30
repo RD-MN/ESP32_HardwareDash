@@ -1,5 +1,5 @@
 pub use crate::config::validate_app_config;
-use crate::config::{save_config, AppConfig};
+use crate::config::{save_config, validate_ui_settings, write_file_atomic, AppConfig, UiSettings};
 use crate::protocol::{
     default_v1_layout, validate_layout, CfgSetMsg, Layout, Screen3Data,
 };
@@ -63,6 +63,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     let protected = Router::new()
         .route("/api/status", get(get_status))
         .route("/api/config", get(get_config).put(put_config))
+        .route("/api/ui", get(get_ui).put(put_ui))
+        .route(
+            "/api/ui/background",
+            get(get_webui_background)
+                .post(post_webui_background)
+                .delete(delete_webui_background)
+                .layer(DefaultBodyLimit::max(15 * 1024 * 1024)),
+        )
         .route("/api/layout", get(get_layout).put(put_layout))
         .route("/api/layout/reset", post(post_layout_reset))
         .route("/api/screen", post(post_screen))
@@ -392,14 +400,16 @@ async fn put_config(
     Json(mut new_cfg): Json<AppConfig>,
 ) -> Result<Json<ConfigResponse>, (StatusCode, String)> {
     let _write_guard = state.config_write_lock.lock().await;
-    let (reconnect_serial, startup_changed, existing_pin) = {
+    let (reconnect_serial, startup_changed, existing_pin, existing_ui) = {
         let cur = state.config.read().await;
         (
             cur.com_port != new_cfg.com_port || cur.baud_rate != new_cfg.baud_rate,
             cur.run_on_startup != new_cfg.run_on_startup,
             cur.lan_pin.clone(),
+            cur.ui.clone(),
         )
     };
+    new_cfg.ui = existing_ui;
     match new_cfg.lan_pin.as_deref() {
         None => new_cfg.lan_pin = existing_pin,
         Some("") => new_cfg.lan_pin = None,
@@ -445,6 +455,122 @@ async fn put_config(
     }
 
     Ok(Json(redacted_config_response(&new_cfg)))
+}
+
+#[derive(Deserialize)]
+struct UiUpdateReq {
+    theme: String,
+    density: String,
+    bg_scrim: u8,
+}
+
+async fn get_ui(State(state): State<Arc<AppState>>) -> Json<UiSettings> {
+    Json(state.config.read().await.ui.clone())
+}
+
+async fn put_ui(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UiUpdateReq>,
+) -> Result<Json<UiSettings>, (StatusCode, String)> {
+    let _write_guard = state.config_write_lock.lock().await;
+    let mut cfg_to_save = state.config.read().await.clone();
+    let next_ui = UiSettings {
+        theme: req.theme,
+        density: req.density,
+        bg_scrim: req.bg_scrim,
+        bg_rev: cfg_to_save.ui.bg_rev,
+    };
+    if let Err(e) = validate_ui_settings(&next_ui) {
+        return Err((StatusCode::BAD_REQUEST, e));
+    }
+    cfg_to_save.ui = next_ui.clone();
+    let cfg_path = state.config_path.clone();
+    tokio::task::spawn_blocking(move || save_config(&cfg_path, &cfg_to_save))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state.config.write().await.ui = next_ui.clone();
+    Ok(Json(next_ui))
+}
+
+#[derive(Deserialize)]
+struct WebUiBgUploadReq {
+    data_b64: String,
+}
+
+async fn get_webui_background(State(state): State<Arc<AppState>>) -> Result<Response, StatusCode> {
+    let bg_path = crate::assets::bg::webui_bg_path(&state.config_path);
+    let bytes = tokio::task::spawn_blocking(move || std::fs::read(bg_path))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let mut resp = bytes.into_response();
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    resp.headers_mut()
+        .insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    Ok(resp)
+}
+
+async fn post_webui_background(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<WebUiBgUploadReq>,
+) -> Result<Json<UiSettings>, (StatusCode, String)> {
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(req.data_b64.trim())
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid base64: {e}")))?;
+    let jpeg = tokio::task::spawn_blocking(move || crate::assets::bg::convert_image_to_webui_bg(&raw))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    let _write_guard = state.config_write_lock.lock().await;
+    let bg_path = crate::assets::bg::webui_bg_path(&state.config_path);
+    tokio::task::spawn_blocking(move || write_file_atomic(&bg_path, &jpeg))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let mut cfg_to_save = state.config.read().await.clone();
+    cfg_to_save.ui.bg_rev = cfg_to_save.ui.bg_rev.saturating_add(1).max(1);
+    let next_ui = cfg_to_save.ui.clone();
+    let cfg_path = state.config_path.clone();
+    tokio::task::spawn_blocking(move || save_config(&cfg_path, &cfg_to_save))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state.config.write().await.ui = next_ui.clone();
+    Ok(Json(next_ui))
+}
+
+async fn delete_webui_background(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<UiSettings>, (StatusCode, String)> {
+    let _write_guard = state.config_write_lock.lock().await;
+    let bg_path = crate::assets::bg::webui_bg_path(&state.config_path);
+    tokio::task::spawn_blocking(move || match std::fs::remove_file(bg_path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let mut cfg_to_save = state.config.read().await.clone();
+    cfg_to_save.ui.bg_rev = 0;
+    let next_ui = cfg_to_save.ui.clone();
+    let cfg_path = state.config_path.clone();
+    tokio::task::spawn_blocking(move || save_config(&cfg_path, &cfg_to_save))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state.config.write().await.ui = next_ui.clone();
+    Ok(Json(next_ui))
 }
 
 async fn get_layout(State(state): State<Arc<AppState>>) -> Json<Layout> {
@@ -1257,6 +1383,176 @@ mod tests {
 
         drop(state);
         let _ = responder.await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn ui_endpoints_are_isolated_from_serial_and_sd_wipe_and_pin_protected() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("esp32_hwm_ui_api_{uniq}"));
+        let cfg_path = dir.join("config.json");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let cfg = AppConfig {
+            lan_enabled: true,
+            lan_pin: Some("1234".into()),
+            ..AppConfig::default()
+        };
+        let (serial_tx, mut serial_rx) = mpsc::channel(8);
+        let (ws_tx, _) = broadcast::channel(8);
+        let (shutdown_tx, _) = tokio::sync::watch::channel(false);
+        let state = Arc::new(AppState {
+            config_path: cfg_path.clone(),
+            config: Arc::new(RwLock::new(cfg)),
+            preview_layout: RwLock::new(None),
+            config_write_lock: tokio::sync::Mutex::new(()),
+            fonts: Arc::new(crate::assets::fonts::FontCatalog::empty()),
+            sensor_tree: RwLock::new(Vec::new()),
+            nics_available: RwLock::new(Vec::new()),
+            device_status: Arc::new(RwLock::new(DeviceStatus::default())),
+            serial_tx,
+            ws_tx,
+            all_sensors_subs: AtomicUsize::new(0),
+            pin_failures: Mutex::new(HashMap::new()),
+            shutdown_tx,
+        });
+        let app = build_router(state.clone());
+
+        // Remote request without PIN gets 401
+        let mut unauth_ui = Request::builder().uri("/api/ui").body(Body::empty()).unwrap();
+        unauth_ui
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 55], 50000))));
+        assert_eq!(app.clone().oneshot(unauth_ui).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+        let mut unauth_bg = Request::builder().uri("/api/ui/background").body(Body::empty()).unwrap();
+        unauth_bg
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 55], 50000))));
+        assert_eq!(app.clone().oneshot(unauth_bg).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+        // Mutating /api/ui without X-Requested-With gets 403
+        let no_xrw = Request::builder()
+            .method("PUT")
+            .uri("/api/ui")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"theme":"obsidian_gold","density":"compact","bg_scrim":80}"#))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(no_xrw).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+        // PUT /api/ui persists and emits zero serial commands
+        let mut put_ui_req = Request::builder()
+            .method("PUT")
+            .uri("/api/ui")
+            .header("content-type", "application/json")
+            .header("x-requested-with", "esp32-hwm")
+            .body(Body::from(r#"{"theme":"obsidian_gold","density":"compact","bg_scrim":82,"bg_rev":99}"#))
+            .unwrap();
+        put_ui_req
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50000))));
+        let put_res = app.clone().oneshot(put_ui_req).await.unwrap();
+        assert_eq!(put_res.status(), StatusCode::OK);
+        let ui_now = state.config.read().await.ui.clone();
+        assert_eq!(ui_now.theme, "obsidian_gold");
+        assert_eq!(ui_now.density, "compact");
+        assert_eq!(ui_now.bg_scrim, 82);
+        assert_eq!(ui_now.bg_rev, 0); // client cannot spoof bg_rev
+        assert!(serial_rx.try_recv().is_err());
+
+        // PUT /api/config preserves server ui settings even with stale ui in body
+        let stale_cfg = AppConfig {
+            bri: 70,
+            ui: UiSettings {
+                theme: "clean_light".into(),
+                density: "comfortable".into(),
+                bg_scrim: 45,
+                bg_rev: 5,
+            },
+            ..AppConfig::default()
+        };
+        let mut put_cfg_req = Request::builder()
+            .method("PUT")
+            .uri("/api/config")
+            .header("content-type", "application/json")
+            .header("x-requested-with", "esp32-hwm")
+            .body(Body::from(serde_json::to_vec(&stale_cfg).unwrap()))
+            .unwrap();
+        put_cfg_req
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50000))));
+        let cfg_res = app.clone().oneshot(put_cfg_req).await.unwrap();
+        assert_eq!(cfg_res.status(), StatusCode::OK);
+        assert_eq!(state.config.read().await.ui, ui_now);
+        assert_eq!(state.config.read().await.bri, 70);
+        let _ = serial_rx.try_recv(); // drain PushConfig from PUT /api/config
+
+        // POST /api/ui/background -> GET /api/ui/background
+        let img = image::RgbImage::from_pixel(32, 32, image::Rgb([10, 20, 30]));
+        let mut png = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+        let mut upload_req = Request::builder()
+            .method("POST")
+            .uri("/api/ui/background")
+            .header("content-type", "application/json")
+            .header("x-requested-with", "esp32-hwm")
+            .body(Body::from(serde_json::json!({ "data_b64": b64 }).to_string()))
+            .unwrap();
+        upload_req
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50000))));
+        let up_res = app.clone().oneshot(upload_req).await.unwrap();
+        assert_eq!(up_res.status(), StatusCode::OK);
+        assert_eq!(state.config.read().await.ui.bg_rev, 1);
+        let bg_file = crate::assets::bg::webui_bg_path(&cfg_path);
+        assert!(bg_file.exists());
+
+        let mut get_bg_req = Request::builder().uri("/api/ui/background").body(Body::empty()).unwrap();
+        get_bg_req
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50000))));
+        let get_bg_res = app.clone().oneshot(get_bg_req).await.unwrap();
+        assert_eq!(get_bg_res.status(), StatusCode::OK);
+        assert_eq!(get_bg_res.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()), Some("image/jpeg"));
+
+        // POST /api/sd/wipe must leave webui-bg.jpg untouched
+        let state_bg_file = bg_file.clone();
+        let responder = tokio::spawn(async move {
+            if let Some(SerialCommand::WipeSd(reply)) = serial_rx.recv().await {
+                let _ = reply.send(Ok(()));
+            }
+        });
+        let mut wipe_req = Request::builder()
+            .method("POST")
+            .uri("/api/sd/wipe")
+            .header("x-requested-with", "esp32-hwm")
+            .body(Body::empty())
+            .unwrap();
+        wipe_req
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50000))));
+        assert_eq!(app.clone().oneshot(wipe_req).await.unwrap().status(), StatusCode::OK);
+        let _ = responder.await;
+        assert!(state_bg_file.exists());
+
+        // DELETE /api/ui/background removes file and resets bg_rev to 0
+        let mut del_req = Request::builder()
+            .method("DELETE")
+            .uri("/api/ui/background")
+            .header("x-requested-with", "esp32-hwm")
+            .body(Body::empty())
+            .unwrap();
+        del_req
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50000))));
+        assert_eq!(app.oneshot(del_req).await.unwrap().status(), StatusCode::OK);
+        assert!(!bg_file.exists());
+        assert_eq!(state.config.read().await.ui.bg_rev, 0);
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

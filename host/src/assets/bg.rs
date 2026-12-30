@@ -1,6 +1,7 @@
 use crate::protocol::is_valid_hex_color;
+use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{ImageFormat, Rgb, RgbImage};
+use image::{ImageFormat, ImageReader, Limits, Rgb, RgbImage};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
@@ -8,6 +9,11 @@ pub const BG_WIDTH: u32 = 320;
 pub const BG_HEIGHT: u32 = 240;
 pub const BG_BIN_SIZE: usize = 12 + (BG_WIDTH as usize) * (BG_HEIGHT as usize) * 2;
 pub const MAX_BG_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
+
+pub const WEBUI_BG_MAX_W: u32 = 1920;
+pub const WEBUI_BG_MAX_H: u32 = 1080;
+const WEBUI_BG_MAX_DECODE_DIM: u32 = 8192;
+const WEBUI_BG_MAX_DECODE_ALLOC: u64 = 128 * 1024 * 1024;
 
 // LVGL v9 little-endian lv_image_header_t: magic=0x19, cf=RGB565(0x12), flags=0, w=320, h=240, stride=640, reserved_2=0
 const LVGL_BG_HEADER: [u8; 12] = [
@@ -117,6 +123,63 @@ pub fn bg_cache_dir(config_path: &Path) -> PathBuf {
         .join("backgrounds")
 }
 
+pub fn webui_bg_path(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join("webui-bg.jpg")
+}
+
+/// Decodes an uploaded Web UI wallpaper, enforces decode limits, downscales
+/// proportionally to at most 1920x1080 (never upscaling), flattens alpha onto
+/// #111318, and re-encodes to JPEG (stripping EXIF and ancillary metadata).
+pub fn convert_image_to_webui_bg(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.is_empty() || bytes.len() > MAX_BG_UPLOAD_BYTES {
+        return Err(format!(
+            "image size must be between 1 byte and {} MiB",
+            MAX_BG_UPLOAD_BYTES / (1024 * 1024)
+        ));
+    }
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("failed to detect image format: {e}"))?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(WEBUI_BG_MAX_DECODE_DIM);
+    limits.max_image_height = Some(WEBUI_BG_MAX_DECODE_DIM);
+    limits.max_alloc = Some(WEBUI_BG_MAX_DECODE_ALLOC);
+    reader.limits(limits);
+
+    let img = reader
+        .decode()
+        .map_err(|e| format!("failed to decode image: {e}"))?;
+    let scaled = if img.width() > WEBUI_BG_MAX_W || img.height() > WEBUI_BG_MAX_H {
+        img.resize(WEBUI_BG_MAX_W, WEBUI_BG_MAX_H, FilterType::Lanczos3)
+    } else {
+        img
+    };
+
+    let rgba = scaled.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut flat = RgbImage::new(w, h);
+    let bg = [0x11u16, 0x13u16, 0x18u16];
+    for (x, y, px) in rgba.enumerate_pixels() {
+        let a = px[3] as u16;
+        let inv = 255 - a;
+        let r = ((px[0] as u16 * a) + (bg[0] * inv) + 127) / 255;
+        let g = ((px[1] as u16 * a) + (bg[1] * inv) + 127) / 255;
+        let b = ((px[2] as u16 * a) + (bg[2] * inv) + 127) / 255;
+        flat.put_pixel(x, y, Rgb([r as u8, g as u8, b as u8]));
+    }
+
+    let mut out = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut out, 88);
+    encoder
+        .encode_image(&flat)
+        .map_err(|e| format!("failed to encode JPEG: {e}"))?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,5 +225,34 @@ mod tests {
         // Center pixel (x=160, y=120) is pure green (0x07E0 LE -> [0xE0, 0x07])
         let center_off = 12 + (120 * 320 + 160) * 2;
         assert_eq!(&bin2[center_off..center_off + 2], &[0xE0, 0x07]);
+    }
+
+    #[test]
+    fn webui_bg_downscales_preserves_small_and_strips_exif() {
+        // Large image downscales proportionally to fit within 1920x1080
+        let big_png = make_solid_png(2400, 1600, [40, 80, 120]);
+        let jpg = convert_image_to_webui_bg(&big_png).unwrap();
+        let decoded = image::load_from_memory(&jpg).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (1620, 1080));
+
+        // Small image is never upscaled
+        let small_png = make_solid_png(640, 360, [20, 30, 40]);
+        let small_jpg = convert_image_to_webui_bg(&small_png).unwrap();
+        let decoded_small = image::load_from_memory(&small_jpg).unwrap();
+        assert_eq!((decoded_small.width(), decoded_small.height()), (640, 360));
+
+        // Re-encoded JPEG contains no EXIF APP1 payload
+        let mut with_exif = Vec::with_capacity(small_jpg.len() + 18);
+        with_exif.extend_from_slice(&small_jpg[..2]); // SOI
+        with_exif.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x10]); // APP1 length 16
+        with_exif.extend_from_slice(b"Exif\0\0DUMMYHDR");
+        with_exif.extend_from_slice(&small_jpg[2..]);
+        let stripped = convert_image_to_webui_bg(&with_exif).unwrap();
+        assert!(!stripped.windows(6).any(|w| w == b"Exif\0\0"));
+
+        // Size guards reject empty and > 10 MiB payloads
+        assert!(convert_image_to_webui_bg(&[]).is_err());
+        let oversized = vec![0u8; MAX_BG_UPLOAD_BYTES + 1];
+        assert!(convert_image_to_webui_bg(&oversized).is_err());
     }
 }
