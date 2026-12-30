@@ -462,6 +462,10 @@ struct UiUpdateReq {
     theme: String,
     density: String,
     bg_scrim: u8,
+    #[serde(default)]
+    corners: Option<String>,
+    #[serde(default)]
+    card_opacity: Option<u8>,
 }
 
 async fn get_ui(State(state): State<Arc<AppState>>) -> Json<UiSettings> {
@@ -479,6 +483,10 @@ async fn put_ui(
         density: req.density,
         bg_scrim: req.bg_scrim,
         bg_rev: cfg_to_save.ui.bg_rev,
+        corners: req
+            .corners
+            .unwrap_or_else(|| cfg_to_save.ui.corners.clone()),
+        card_opacity: req.card_opacity.unwrap_or(cfg_to_save.ui.card_opacity),
     };
     if let Err(e) = validate_ui_settings(&next_ui) {
         return Err((StatusCode::BAD_REQUEST, e));
@@ -1449,7 +1457,7 @@ mod tests {
             .uri("/api/ui")
             .header("content-type", "application/json")
             .header("x-requested-with", "esp32-hwm")
-            .body(Body::from(r#"{"theme":"obsidian_gold","density":"compact","bg_scrim":82,"bg_rev":99}"#))
+            .body(Body::from(r#"{"theme":"obsidian_gold","density":"compact","bg_scrim":82,"corners":"soft","card_opacity":75,"bg_rev":99}"#))
             .unwrap();
         put_ui_req
             .extensions_mut()
@@ -1460,8 +1468,28 @@ mod tests {
         assert_eq!(ui_now.theme, "obsidian_gold");
         assert_eq!(ui_now.density, "compact");
         assert_eq!(ui_now.bg_scrim, 82);
+        assert_eq!(ui_now.corners, "soft");
+        assert_eq!(ui_now.card_opacity, 75);
         assert_eq!(ui_now.bg_rev, 0); // client cannot spoof bg_rev
         assert!(serial_rx.try_recv().is_err());
+
+        // Reject invalid corners and out-of-range card_opacity
+        for bad_body in [
+            r#"{"theme":"slate_dark","density":"comfortable","bg_scrim":75,"corners":"bevel","card_opacity":80}"#,
+            r#"{"theme":"slate_dark","density":"comfortable","bg_scrim":75,"corners":"rounded","card_opacity":50}"#,
+        ] {
+            let mut bad_req = Request::builder()
+                .method("PUT")
+                .uri("/api/ui")
+                .header("content-type", "application/json")
+                .header("x-requested-with", "esp32-hwm")
+                .body(Body::from(bad_body))
+                .unwrap();
+            bad_req
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50000))));
+            assert_eq!(app.clone().oneshot(bad_req).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        }
 
         // PUT /api/config preserves server ui settings even with stale ui in body
         let stale_cfg = AppConfig {
@@ -1471,6 +1499,8 @@ mod tests {
                 density: "comfortable".into(),
                 bg_scrim: 45,
                 bg_rev: 5,
+                corners: "sharp".into(),
+                card_opacity: 60,
             },
             ..AppConfig::default()
         };

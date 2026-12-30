@@ -30,6 +30,8 @@ pub struct UiSettings {
     pub density: String,
     pub bg_scrim: u8,
     pub bg_rev: u64,
+    pub corners: String,
+    pub card_opacity: u8,
 }
 
 impl Default for UiSettings {
@@ -39,6 +41,8 @@ impl Default for UiSettings {
             density: "comfortable".into(),
             bg_scrim: 75,
             bg_rev: 0,
+            corners: "rounded".into(),
+            card_opacity: 100,
         }
     }
 }
@@ -210,6 +214,10 @@ pub fn is_valid_ui_density(density: &str) -> bool {
     matches!(density, "comfortable" | "compact")
 }
 
+pub fn is_valid_ui_corners(corners: &str) -> bool {
+    matches!(corners, "sharp" | "rounded" | "soft")
+}
+
 pub fn validate_ui_settings(ui: &UiSettings) -> Result<(), String> {
     if !is_valid_ui_theme(&ui.theme) {
         return Err(format!("invalid ui.theme '{}'", ui.theme));
@@ -219,6 +227,12 @@ pub fn validate_ui_settings(ui: &UiSettings) -> Result<(), String> {
     }
     if !(40..=95).contains(&ui.bg_scrim) {
         return Err("ui.bg_scrim must be between 40 and 95".into());
+    }
+    if !is_valid_ui_corners(&ui.corners) {
+        return Err(format!("invalid ui.corners '{}'", ui.corners));
+    }
+    if !(55..=100).contains(&ui.card_opacity) {
+        return Err("ui.card_opacity must be between 55 and 100".into());
     }
     Ok(())
 }
@@ -468,6 +482,8 @@ mod tests {
         assert_eq!(legacy.ui.density, "comfortable");
         assert_eq!(legacy.ui.bg_scrim, 75);
         assert_eq!(legacy.ui.bg_rev, 0);
+        assert_eq!(legacy.ui.corners, "rounded");
+        assert_eq!(legacy.ui.card_opacity, 100);
 
         let bad_theme = UiSettings {
             theme: "neon_purple".into(),
@@ -498,7 +514,27 @@ mod tests {
             density: "compact".into(),
             bg_scrim: 95,
             bg_rev: 2,
+            corners: "soft".into(),
+            card_opacity: 80,
         };
         assert!(validate_ui_settings(&valid).is_ok());
+
+        let bad_corners = UiSettings {
+            corners: "pill".into(),
+            ..UiSettings::default()
+        };
+        assert!(validate_ui_settings(&bad_corners).is_err());
+
+        let low_opacity = UiSettings {
+            card_opacity: 54,
+            ..UiSettings::default()
+        };
+        assert!(validate_ui_settings(&low_opacity).is_err());
+
+        let high_opacity = UiSettings {
+            card_opacity: 101,
+            ..UiSettings::default()
+        };
+        assert!(validate_ui_settings(&high_opacity).is_err());
     }
 }
