@@ -15,7 +15,7 @@ interface Props {
   onSwitchScreen: (id: number) => void;
 }
 
-const SCREEN_NAMES = ['Screen 1 · Main Dashboard', 'Screen 2 · All/Key Sensors', 'Screen 3 · Network'];
+const SCREEN_NAMES = ['Screen 1: Dashboard', 'Screen 2: Sensors', 'Screen 3: Network'];
 
 export function MirrorTab({
   device,
@@ -56,15 +56,19 @@ export function MirrorTab({
   const effectiveScale = Math.max(0.5, Math.min(scale, hostWidth / 320));
 
   return (
-    <div class="glass-card">
+    <div class="card">
       <div class="card-title">
-        <span>Live ESP32 Display Mirror (1:1 Logical 320×240)</span>
-        <div class="row">
+        <div class="row" style={{ gap: '8px' }}>
+          <h1 class="card-heading">Display Mirror</h1>
+          <span class="field-hint">320×240</span>
+        </div>
+        <div class="row" role="group" aria-label="Mirror scale">
           {[1, 2, 3].map((s) => (
             <button
               key={s}
               type="button"
               class={`btn ${scale === s ? 'primary' : ''}`}
+              aria-pressed={scale === s}
               onClick={() => setScale(s)}
             >
               {s}×
@@ -73,12 +77,13 @@ export function MirrorTab({
         </div>
       </div>
 
-      <div class="row" style={{ marginBottom: '14px' }}>
+      <div class="row" role="group" aria-label="Active ESP32 screen" style={{ marginBottom: '14px' }}>
         {SCREEN_NAMES.map((label, id) => (
           <button
             key={id}
             type="button"
             class={`btn ${device.active_screen === id ? 'primary' : ''}`}
+            aria-pressed={device.active_screen === id}
             onClick={() => onSwitchScreen(id)}
           >
             {label}
@@ -108,22 +113,16 @@ export function MirrorTab({
         </div>
 
         <div style={{ minWidth: '240px', flex: '1 1 240px' }}>
-          <div class="pill" style={{ marginBottom: '10px', width: '100%', justifyContent: 'space-between' }}>
-            <span>Serial Port</span>
-            <span class="mono">{device.port ?? 'Searching...'}</span>
-          </div>
-          <div class="pill" style={{ marginBottom: '10px', width: '100%', justifyContent: 'space-between' }}>
-            <span>Firmware</span>
-            <span class="mono">{device.fw ?? '--'} ({device.board ?? 'CYD'})</span>
-          </div>
-          <div class="pill" style={{ marginBottom: '10px', width: '100%', justifyContent: 'space-between' }}>
-            <span>SD Card Ring Logger</span>
-            <span class="mono">{device.sd_ok ? `Ready (${device.sd_mb} MB used)` : 'Not detected'}</span>
-          </div>
-          <div class="pill" style={{ width: '100%', justifyContent: 'space-between' }}>
-            <span>Layout Version</span>
-            <span class="mono">v{layout.ver} ({layout.widgets.length}/24 widgets)</span>
-          </div>
+          <dl class="spec-list">
+            <dt>Serial Port</dt>
+            <dd class="mono">{device.port ?? 'Searching...'}</dd>
+            <dt>Firmware</dt>
+            <dd class="mono">{device.fw ?? '--'} ({device.board ?? 'CYD'})</dd>
+            <dt>SD Card</dt>
+            <dd class="mono">{device.sd_ok ? `Ready (${device.sd_mb} MB used)` : 'Not detected'}</dd>
+            <dt>Layout</dt>
+            <dd class="mono">v{layout.ver} ({layout.widgets.length}/24 widgets)</dd>
+          </dl>
         </div>
       </div>
     </div>

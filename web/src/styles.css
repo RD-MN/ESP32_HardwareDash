@@ -277,8 +277,7 @@ html.has-webui-bg body::after {
   background: var(--err);
 }
 
-.card,
-.glass-card {
+.card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -766,8 +765,7 @@ input[type='color'] {
   .shell {
     padding: 10px 12px 24px;
   }
-  .card,
-  .glass-card {
+  .card {
     padding: 12px;
   }
   .spec-list dd {
