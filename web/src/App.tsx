@@ -146,8 +146,8 @@ export function App() {
 
   const loadBootstrap = useCallback(async () => {
     try {
-      const [cfg, st, fontList] = await Promise.all([
-        api.getConfig(),
+      const cfg = await api.getConfig();
+      const [st, fontList] = await Promise.all([
         api.status(),
         api.listFonts().catch(() => [] as FontFamilyItem[]),
       ]);
@@ -173,6 +173,8 @@ export function App() {
     }
   }, []);
 
+  const authed = !needPin && config !== null;
+
   useEffect(() => {
     return onUnauthorized(() => {
       setNeedPin(true);
@@ -185,6 +187,10 @@ export function App() {
   useEffect(() => {
     if (needPin) return;
     loadBootstrap();
+  }, [loadBootstrap, needPin]);
+
+  useEffect(() => {
+    if (!authed) return;
     const timer = window.setInterval(async () => {
       try {
         const st = await api.status();
@@ -196,10 +202,10 @@ export function App() {
       }
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [loadBootstrap, needPin]);
+  }, [authed]);
 
   useEffect(() => {
-    if (needPin) {
+    if (!authed) {
       wsRef.current?.close();
       wsRef.current = null;
       return;
@@ -258,7 +264,7 @@ export function App() {
       client.close();
       if (wsRef.current === client) wsRef.current = null;
     };
-  }, [needPin]);
+  }, [authed]);
 
   const handleSwitchScreen = async (id: number) => {
     setDevice((prev) => ({ ...prev, active_screen: id }));
@@ -350,6 +356,10 @@ export function App() {
     e.preventDefault();
     setPinError(null);
     const candidate = pinInput.trim();
+    if (!candidate) {
+      setPinError('Enter PIN');
+      return;
+    }
     try {
       await api.verifyPin(candidate);
       setSavedPin(candidate);

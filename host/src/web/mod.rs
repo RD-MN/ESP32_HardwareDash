@@ -341,9 +341,12 @@ pub async fn pin_auth_middleware(
                     ""
                 };
 
+                let supplied_pin = !header_pin.is_empty() || !query_pin.is_empty();
                 let ok = ct_eq(header_pin, &expected_pin)
                     || (!query_pin.is_empty() && ct_eq(query_pin, &expected_pin));
-                record_pin_result(&state.pin_failures, ip, ok, now);
+                if ok || supplied_pin {
+                    record_pin_result(&state.pin_failures, ip, ok, now);
+                }
                 if !ok {
                     return (StatusCode::UNAUTHORIZED, "Invalid or missing LAN PIN").into_response();
                 }
@@ -1248,6 +1251,62 @@ mod tests {
             assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
         }
 
+        let mut req_locked = Request::builder()
+            .uri("/api/status")
+            .header("x-pin", "4242")
+            .body(Body::empty())
+            .unwrap();
+        req_locked.extensions_mut().insert(ConnectInfo(ip));
+        assert_eq!(app.oneshot(req_locked).await.unwrap().status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn missing_pin_requests_do_not_consume_lockout_attempts() {
+        let state = test_state(true, Some("4242"));
+        let app = build_router(state);
+        let ip = SocketAddr::from(([192, 168, 1, 88], 50002));
+
+        // 10 unauthenticated requests without X-Pin must return 401 and never lock out
+        let uris = ["/api/config", "/api/status", "/api/fonts", "/ws"];
+        for i in 0..10 {
+            let mut req = Request::builder()
+                .uri(uris[i % uris.len()])
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(ip));
+            assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        }
+
+        // 4 wrong non-empty PIN attempts still return 401
+        for _ in 0..4 {
+            let mut req = Request::builder()
+                .uri("/api/status")
+                .header("x-pin", "0000")
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(ip));
+            assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        }
+
+        // Valid PIN succeeds on attempt 5 and resets the counter
+        let mut req_ok = Request::builder()
+            .uri("/api/status")
+            .header("x-pin", "4242")
+            .body(Body::empty())
+            .unwrap();
+        req_ok.extensions_mut().insert(ConnectInfo(ip));
+        assert_eq!(app.clone().oneshot(req_ok).await.unwrap().status(), StatusCode::OK);
+
+        // 5 consecutive wrong PIN attempts trigger lockout on the 6th attempt
+        for _ in 0..5 {
+            let mut req = Request::builder()
+                .uri("/api/status")
+                .header("x-pin", "9999")
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(ip));
+            assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        }
         let mut req_locked = Request::builder()
             .uri("/api/status")
             .header("x-pin", "4242")
