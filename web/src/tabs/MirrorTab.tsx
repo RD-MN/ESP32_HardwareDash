@@ -37,21 +37,25 @@ export function MirrorTab({
     const el = hostRef.current;
     if (!el) return;
     let rafId: number | null = null;
-    const measure = () => {
+    const update = () => {
+      const w = el.clientWidth;
+      if (w > 0) setHostWidth(w);
+    };
+    update();
+    const schedule = () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
-        if (el.clientWidth > 0) setHostWidth(el.clientWidth);
+        update();
       });
     };
-    measure();
-    const ro = new ResizeObserver(measure);
+    const ro = new ResizeObserver(schedule);
     ro.observe(el);
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
       ro.disconnect();
     };
-  }, []);
+  }, [scale]);
 
   const effectiveScale = Math.max(0.5, Math.min(scale, hostWidth / 320));
 
@@ -91,11 +95,11 @@ export function MirrorTab({
         ))}
       </div>
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '20px', alignItems: 'flex-start' }}>
+      <div class="mirror-layout">
         <div
           ref={hostRef}
           class="canvas-host"
-          style={{ flex: '0 1 auto', width: '100%', maxWidth: `${320 * scale}px` }}
+          style={{ maxWidth: `${320 * scale}px` }}
         >
           <DisplayCanvas
             screenId={device.active_screen}
@@ -112,7 +116,7 @@ export function MirrorTab({
           />
         </div>
 
-        <div style={{ minWidth: '240px', flex: '1 1 240px' }}>
+        <div class="mirror-specs">
           <dl class="spec-list">
             <dt>Serial Port</dt>
             <dd class="mono">{device.port ?? 'Searching...'}</dd>

@@ -137,7 +137,7 @@ export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }:
                     {node.hw} <span class="muted" style={{ fontWeight: 500 }}>({node.hw_type})</span>
                   </summary>
                   <div class="table-scroll">
-                    <table class="sensor-table">
+                    <table class="sensor-table sensors-list-table">
                       <thead>
                         <tr>
                           <th scope="col">Sensor</th>
@@ -156,18 +156,18 @@ export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }:
                           const isPinned = pinnedSet.has(s.key);
                           return (
                             <tr key={s.key}>
-                              <td>
+                              <td class="sensor-cell-name">
                                 <div>{s.name}</div>
-                                <div class="mono muted" style={{ fontSize: '11px' }}>{s.key}</div>
+                                <div class="mono muted sensor-key">{s.key}</div>
                               </td>
-                              <td class="muted">{s.type}</td>
-                              <td class="mono" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                              <td class="muted sensor-cell-type">{s.type}</td>
+                              <td class="mono sensor-cell-val" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
                                 {val} {s.unit}
                               </td>
-                              <td class="mono muted" style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>
+                              <td class="mono muted sensor-cell-minmax" style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>
                                 {st.min} / {st.max}
                               </td>
-                              <td>
+                              <td class="sensor-cell-actions">
                                 <div class="row" style={{ gap: '6px' }}>
                                   <button
                                     type="button"
