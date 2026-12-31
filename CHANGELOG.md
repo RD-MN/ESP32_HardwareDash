@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.8] - 2026-12-30
+
+### Added
+- **Web UI Themes, Appearance Controls & Custom Wallpaper (`host/`, `web/`):** Added 5 matte, high-contrast themes (`Slate Dark`, `Clean Light`, `Obsidian Gold`, `Nord Graphite`, `High Contrast`), `Table Density` (`Comfortable` / `Compact`), `Corners` (`Sharp` / `Rounded` / `Soft`), `Background Dim` (`40%–95%`) and `Box Opacity` (`55%–100%`) sliders, a topbar quick `Theme` selector, `Reset Appearance`, and zero-flash `localStorage` startup. Custom Web UI backgrounds (up to `10 MB` PNG/JPEG/WebP/BMP/GIF) are downscaled proportionally to at most `1920×1080`, re-encoded to JPEG (stripping EXIF metadata), and stored beside `config.json` via PIN-protected `/api/ui` and `/api/ui/background` endpoints without sending `PushConfig` to the ESP32 or affecting ESP32 SD backgrounds.
+
+### Fixed
+- **LAN PIN Premature Lockout (`host/src/web/mod.rs`, `web/src/App.tsx`):** Stopped counting requests with no PIN supplied toward the 5-attempt lockout while keeping missing-PIN requests failing closed with `401`. Frontend bootstrap now probes `GET /api/config` before calling `/api/status`, `/api/fonts`, or opening `/ws`, and empty PIN submissions are rejected locally.
+- **Narrow-Viewport Responsive Layouts (`web/src/tabs/MirrorTab.tsx`, `web/src/tabs/SensorsTab.tsx`, `web/src/styles.css`):** Switched `Mirror` to a CSS grid layout that scales cleanly within `390×844` without clipping, and switched `Sensors` tables below `680px` to compact 2-column grid rows with wrapped sensor keys and zero horizontal scrolling.
+
+### Changed
+- **Web UI Structure, Semantics & Accessibility (`web/`):** Renamed tabs concisely (`Mirror`, `Sensors`, `Editor`, `Logs`, `Settings`), unified `Serial & Polling` and `Backlight & System` under one shared `Save Settings` footer, moved CSV/log downloading (`Download CSV` / `Download Log`) into `Logs` and removed the duplicate SD file table from `Settings`, replaced stretched pill rows in `Mirror` with a semantic `<dl>` spec list, converted the LAN PIN unlock prompt to a native `<dialog>`, added `:focus-visible` outlines, explicit `htmlFor`/`id` label associations, and `<th scope="col">` table headers, removed radial background gradients, blur filters, glowing dots, gradient buttons, and unbundled `'Inter'`, and kept `.display-frame` strictly dark-isolated across all themes.
+
 ## [2.0.7] - 2026-12-24
 
 ### Added

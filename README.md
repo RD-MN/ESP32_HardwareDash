@@ -134,11 +134,11 @@ On startup, the Rust host scans serial ports (prioritizing `CH340`, `CP210x`, `F
 
 Web UI tabs:
 
-1. **Display Mirror:** 1× / 2× / 3× live preview of Screens 1–3 synchronized bidirectionally with the physical screen (`scr` commands), plus firmware, COM port, layout version, and SD usage status.
-2. **All Sensors:** Live hardware tree from LibreHardwareMonitor ordered with **CPU** and **GPU** first, search filter, `Copy Key` for Screen 1 bindings, and `Pin S2` to manage Screen 2 rows.
-3. **Screen 1 Editor:** Visual canvas with grid snap (`1/4/8 px`), widget palette (`label`, `arc`, `bar`, `sparkline`, `clock`, `panel`, max 24 widgets), intuitive **Display Format** builder (Prefix, Decimals, Suffix, unit chips, live preview, collapsible raw template), custom font sizes (`8–64 px`), Windows font catalog + **B** / *I* styles synced to LittleFS (`/fonts/`, up to `160 KB` per font), live preview over serial (`150 ms` debounce), baked flash backgrounds (`Slate` or `Obsidian Gold`), hex color fill, up to `10` custom uploaded SD-card backgrounds (`Cover` / `Contain`), `Reset Default`, and `Save to ESP32`.
-4. **Log Viewer:** Switch between `Telemetry` (`log_*.csv`) and `Events` (`events.log` / `events.prev.log`), loads the latest `64 KB` tail cleanly (with an on-demand **Load Full File** button when truncated), parses timestamps/metrics into formatted tables, and refreshes incremental `5 s` deltas automatically while live ESP32 serial updates keep running.
-5. **Settings & SD Logs:** Configure COM port (preserving disconnected pinned ports as `(offline)`), baud rate (`460800` / `115200`), poll interval, Screen 3 network adapter/unit, backlight dim/off timeouts and brightness, SD log interval, `Allow LAN` (`0.0.0.0:8787`, restart required; requires a 4–8 digit `LAN PIN` with 5-attempt lockout), `Run on Startup` (Task Scheduler COM with `5s` logon delay & path reconciliation), full CSV/log download, and `Wipe SD Card`.
+1. **Mirror:** 1× / 2× / 3× live preview of Screens 1–3 synchronized bidirectionally with the physical screen (`scr` commands), plus a semantic device summary (`Serial Port`, `Firmware`, `SD Card`, `Layout`).
+2. **Sensors:** Live hardware tree from LibreHardwareMonitor ordered with **CPU** and **GPU** first, search filter, `Copy Key` for Screen 1 bindings, and `Pin` to manage Screen 2 rows. Stacks into compact 2-column rows on narrow screens.
+3. **Editor:** Visual canvas with grid snap (`1/4/8 px`), widget palette (`Label`, `Arc`, `Bar`, `Sparkline`, `Clock`, `Panel`, max 24 widgets), intuitive **Display Format** builder (Prefix, Decimals, Suffix, unit chips, live preview, collapsible raw template), custom font sizes (`8–64 px`), Windows font catalog + **B** / *I* styles synced to LittleFS (`/fonts/`, up to `160 KB` per font), live preview over serial (`150 ms` debounce), built-in backgrounds (`Slate`, `Obsidian Gold`), hex color fill, up to `10` custom uploaded SD-card backgrounds (`Cover` / `Contain`), `Reset Default`, and `Save to ESP32`.
+4. **Logs:** Switch between `Telemetry` (`log_*.csv`) and `Events` (`events.log` / `events.prev.log`), loads the latest `64 KB` tail cleanly (with an on-demand **Load Full File** button when truncated), includes direct `Download CSV` / `Download Log` downloads, parses timestamps/metrics into formatted tables, and refreshes incremental `5 s` deltas automatically while live ESP32 serial updates keep running.
+5. **Settings:** Unified hardware settings (`Serial & Polling` and `Backlight & System` under one `Save Settings` bar: COM port preserving disconnected pinned ports as `(offline)`, baud rate `460800` / `115200`, poll interval, Screen 3 network adapter/unit, backlight dim/off timeouts and brightness, SD log interval, `Allow LAN` requiring a 4–8 digit `LAN PIN` with 5-attempt lockout, and `Run on Startup`), an **Appearance** card (5 matte themes: `Slate Dark`, `Clean Light`, `Obsidian Gold`, `Nord Graphite`, `High Contrast`, `Table Density`, `Corners`, custom Web UI wallpaper with `Background Dim` and `Box Opacity` sliders, and `Reset Appearance`), and **SD Card Maintenance** (`Wipe SD Card`).
 
 ### SD Card Circular Logging
 
@@ -155,7 +155,7 @@ Web UI tabs:
 
 | Symptom | Likely Cause | Fix |
 | :--- | :--- | :--- |
-| **ESP32 stays `Offline` / COM not found** | Missing USB-UART driver or baud mismatch (`460800` firmware default vs `115200`) | Install CH340/CP210x driver, check Device Manager COM port, or select port/baud explicitly in `Settings & SD Logs`. |
+| **ESP32 stays `Offline` / COM not found** | Missing USB-UART driver or baud mismatch (`460800` firmware default vs `115200`) | Install CH340/CP210x driver, check Device Manager COM port, or select port/baud explicitly in `Settings`. |
 | **CPU temp or package power missing / `0`** | Missing Administrator rights or PawnIO driver blocked | Run `esp32-hwm-host.exe` as Administrator (release builds include `requireAdministrator`). |
 | **Backlight dims or turns off while PC is running** | Host daemon closed, USB cable disconnected, or serial stall | Expected warning behavior; check tray icon connection status and USB cable. |
 | **Phone/tablet cannot reach Web UI on LAN** | `Allow LAN` disabled, server not restarted, or Windows Firewall blocking TCP `8787` | Enable `Allow LAN`, restart the host app, and allow TCP port `8787` in Windows Defender Firewall. |
@@ -182,7 +182,7 @@ The GitHub Actions workflow in [`.github/workflows/ci.yml`](.github/workflows/ci
 
 CI does not run end-to-end browser tests, live `lhm-bridge` sensor polling, Windows installer execution, or tests on physical ESP32 hardware.
 
-### Manual Testing (`v2.0.6`–`v2.0.7`)
+### Manual Testing (`v2.0.6`–`v2.0.8`)
 
 **Test setup:** `Windows 11 Pro` (build `26300`), single USB-C `ESP32-2432S028R` (resistive touch), `2 GB` FAT32 microSD card, `460800` baud (with `115200` round-trip checked in `v2.0.7`).
 
@@ -190,19 +190,20 @@ On that setup, I tested and passed:
 
 - Flashed firmware to the ESP32 and verified display output.
 - Tested all three ESP32 screens, resistive touchscreen navigation, and serial-driven screen sleep/wake behavior.
-- Tested all Web UI pages (Display Mirror, All Sensors, Screen 1 Editor, Log Viewer, Settings & SD Logs) at `1280×900` and `390×844` with zero failed HTTP requests.
-- Used Screen 1 Editor to move items, edit labels, and change fonts and backgrounds; in `v2.0.7`, verified the component-grouped `SensorPicker` (live values, search, `Escape`), live preview fill for a 55-char raw sensor key on `+ bar`, `IntInput` focus stability across telemetry ticks, and inline `Min >= Max` validation.
+- Tested all Web UI tabs (`Mirror`, `Sensors`, `Editor`, `Logs`, `Settings`) at `1280×900` and `390×844` with zero failed HTTP requests and zero horizontal overflow (`Mirror` scales inside the card and `Sensors` uses compact 2-column rows on narrow screens).
+- In `v2.0.8`, verified all 5 matte themes (with `DisplayCanvas` kept dark under `Clean Light`), `Table Density` (`Comfortable` / `Compact`), `Corners` (`Sharp` / `Rounded` / `Soft`), custom Web UI wallpaper upload, `Background Dim`, `Box Opacity`, reload persistence, `Clear`, and `Reset Appearance`.
+- Used `Editor` to move items, edit labels, and change fonts and backgrounds; in `v2.0.7`, verified the component-grouped `SensorPicker` (live values, search, `Escape`), live preview fill for a 55-char raw sensor key on `+ Bar`, `IntInput` focus stability across telemetry ticks, and inline `Min >= Max` validation.
 - Verified layouts, fonts, backgrounds, and settings persist after restarting the host and power-cycling the ESP32.
 - Verified live sensor readings (the ESP32 displays an FPS readout, though RTSS-specific source attribution was not isolated separately) and recovery after USB disconnect/reconnect, host restart, and ESP32 restart.
 - Verified the `460800` ↔ `115200` baud round-trip reconnects cleanly (`~4 s` each way) with live telemetry continuing afterward.
 - Tested SD logging, log viewing, missing/unreadable SD card handling, and `Wipe SD Card`.
-- Tested LAN access, PIN protection, and local-only access when `Allow LAN` is disabled.
+- Tested LAN access, PIN protection (including the `v2.0.8` fix so missing-PIN probes do not trigger premature 5-attempt lockout), and local-only access when `Allow LAN` is disabled.
 - Tested `Run at Startup`.
 - Tested the Windows installer, in-place updates preserving settings, uninstall, and `ESP32_Hardware_Monitor_v2_Portable_win-x64.zip`.
 
 ### Known Issues & Verification Gaps
 
-No open critical issues were observed during the `v2.0.7` check. Earlier `v2.0.6` issues (`115200` baud black screen and Screen 1 widget sensor binding / min-max editing) are fixed in `v2.0.7`.
+No open critical issues were observed during the `v2.0.8` check. Earlier `v2.0.6` issues (`115200` baud black screen and Screen 1 widget sensor binding / min-max editing) are fixed in `v2.0.7`, and premature LAN PIN lockout is fixed in `v2.0.8`.
 
 **Not tested in this pass:**
 
@@ -217,6 +218,6 @@ No open critical issues were observed during the `v2.0.7` check. Earlier `v2.0.6
 > **Hobby Project Notice:** Built and maintained as a personal open-source hobby project with AI-assisted development and hardware testing on a physical `ESP32-2432S028R`. Provided as-is without warranty—review and test before relying on thermal alarms or automated workflows.
 
 - **Contributing:** See [`CONTRIBUTING.md`](CONTRIBUTING.md) for prerequisites, build commands, and PR guidelines.
-- **Changelog:** See [`CHANGELOG.md`](CHANGELOG.md) for release notes across `v2.0.7` through `v1.0.0`.
+- **Changelog:** See [`CHANGELOG.md`](CHANGELOG.md) for release notes across `v2.0.8` through `v1.0.0`.
 - **Project License:** [`MIT License`](LICENSE) © 2026 RD-MN.
 - **Third-Party Notices:** See [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) (`LibreHardwareMonitorLib` MPL-2.0, `LVGL` MIT, `arduino-esp32` LGPL-2.1, `TFT_eSPI`, `ArduinoJson`, Rust/Preact crates).
