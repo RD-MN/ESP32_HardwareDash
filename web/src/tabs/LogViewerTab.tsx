@@ -82,9 +82,9 @@ function parseEventsLog(raw: string): EventRow[] {
 }
 
 function levelColor(level: string): string {
-  if (level === 'ERR' || level === 'ERROR') return 'var(--red)';
-  if (level === 'WARN' || level === 'WARNING') return 'var(--amber)';
-  return 'var(--cyan)';
+  if (level === 'ERR' || level === 'ERROR') return 'var(--err)';
+  if (level === 'WARN' || level === 'WARNING') return 'var(--warn)';
+  return 'var(--accent)';
 }
 
 const PAGE_SIZE = 200;
@@ -99,6 +99,7 @@ export function LogViewerTab() {
   const [page, setPage] = useState(0);
   const [loadingList, setLoadingList] = useState(false);
   const [loadingContent, setLoadingContent] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [isTruncated, setIsTruncated] = useState(false);
@@ -206,7 +207,6 @@ export function LogViewerTab() {
       if (reqId !== reqIdRef.current) return;
 
       if (mode === 'delta' && res.fileSize < loadedOffsetRef.current) {
-        // File rotated or wiped: reload latest tail window cleanly.
         res = await api.sdReadText(file, { tail: DEFAULT_TAIL_BYTES, signal: ctrl.signal });
         if (reqId !== reqIdRef.current) return;
         loadedOffsetRef.current = res.fileSize;
@@ -267,6 +267,21 @@ export function LogViewerTab() {
     await fetchLogContent(logKind, selectedFile, 'full');
   };
 
+  const downloadSelectedFile = async () => {
+    if (!selectedFile) return;
+    setDownloading(true);
+    setErr(null);
+    try {
+      await api.sdDownloadFile(selectedFile);
+    } catch (e) {
+      if (!(e instanceof UnauthorizedError)) {
+        setErr(e instanceof Error ? e.message : 'Failed to download log file');
+      }
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   useEffect(() => {
     if (!autoRefresh || !hasLoaded || !logKind || !selectedFile) return;
     let cancelled = false;
@@ -299,13 +314,14 @@ export function LogViewerTab() {
   const shownEvents = eventRows.slice(startIdx, startIdx + PAGE_SIZE);
 
   return (
-    <div class="glass-card">
+    <div class="card">
       <div class="card-title">
-        <span>ESP32 SD Card Log Viewer</span>
+        <h1 class="card-heading">SD Card Logs</h1>
         <div class="row">
           <button
             type="button"
             class={`btn ${logKind === 'telemetry' ? 'primary' : ''}`}
+            aria-pressed={logKind === 'telemetry'}
             onClick={() => selectKind('telemetry')}
           >
             Telemetry
@@ -313,6 +329,7 @@ export function LogViewerTab() {
           <button
             type="button"
             class={`btn ${logKind === 'events' ? 'primary' : ''}`}
+            aria-pressed={logKind === 'events'}
             onClick={() => selectKind('events')}
           >
             Events
@@ -322,12 +339,14 @@ export function LogViewerTab() {
 
       {!logKind ? (
         <div style={{ padding: '28px', textAlign: 'center', color: 'var(--muted)', fontSize: '13.5px' }}>
-          Select a log type above (<strong>Telemetry</strong> or <strong>Events</strong>) to browse and inspect logs stored on the ESP32 microSD card.
+          Choose Telemetry or Events to browse logs on the microSD card.
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           <div class="row">
+            <label htmlFor="sd-log-file" class="visually-hidden">Log file</label>
             <select
+              id="sd-log-file"
               value={selectedFile}
               onChange={(e) => {
                 cancelPending();
@@ -367,7 +386,19 @@ export function LogViewerTab() {
               disabled={loadingContent || !selectedFile}
               onClick={loadSelectedFile}
             >
-              {loadingContent ? 'Downloading...' : 'Load / Refresh'}
+              {loadingContent ? 'Loading...' : 'Load'}
+            </button>
+            <button
+              type="button"
+              class="btn"
+              disabled={downloading || !selectedFile}
+              onClick={downloadSelectedFile}
+            >
+              {downloading
+                ? 'Downloading...'
+                : selectedFile.endsWith('.csv')
+                  ? 'Download CSV'
+                  : 'Download Log'}
             </button>
             {hasLoaded && isTruncated && (
               <>
@@ -379,11 +410,12 @@ export function LogViewerTab() {
                 >
                   Load Full File
                 </button>
-                <span class="pill">Showing latest 64 KB</span>
+                <span class="pill">Latest 64 KB</span>
               </>
             )}
-            <label class="row" style={{ fontSize: '12.5px', color: 'var(--muted)', cursor: 'pointer' }}>
+            <label htmlFor="sd-auto-refresh" class="row" style={{ gap: '6px', fontSize: '12.5px', color: 'var(--muted)', cursor: 'pointer' }}>
               <input
+                id="sd-auto-refresh"
                 type="checkbox"
                 checked={autoRefresh}
                 onChange={(e) => setAutoRefresh((e.target as HTMLInputElement).checked)}
@@ -398,7 +430,7 @@ export function LogViewerTab() {
           </div>
 
           {err && (
-            <div style={{ color: 'var(--red)', fontSize: '13px' }}>{err}</div>
+            <div role="alert" style={{ color: 'var(--err)', fontSize: '13px' }}>{err}</div>
           )}
 
           {logKind === 'telemetry' && telemRows.length > 0 && (
@@ -406,12 +438,12 @@ export function LogViewerTab() {
               <table class="sensor-table">
                 <thead>
                   <tr>
-                    <th>Time</th>
-                    <th>CPU</th>
-                    <th>GPU</th>
-                    <th>FPS</th>
-                    <th>RAM / VRAM</th>
-                    <th>Down / Up</th>
+                    <th scope="col">Time</th>
+                    <th scope="col">CPU</th>
+                    <th scope="col">GPU</th>
+                    <th scope="col">FPS</th>
+                    <th scope="col">RAM / VRAM</th>
+                    <th scope="col">Down / Up</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -421,19 +453,19 @@ export function LogViewerTab() {
                         {formatLocalTime(r.unixTs)}
                       </td>
                       <td class="mono" style={{ whiteSpace: 'nowrap' }}>
-                        {r.cpuPct}% · {r.cpuTemp}°C · {r.cpuW}W
+                        {r.cpuPct}% / {r.cpuTemp}°C / {r.cpuW}W
                       </td>
                       <td class="mono" style={{ whiteSpace: 'nowrap' }}>
-                        {r.gpuPct}% · {r.gpuTemp}°C · {r.gpuW}W
+                        {r.gpuPct}% / {r.gpuTemp}°C / {r.gpuW}W
                       </td>
                       <td class="mono" style={{ whiteSpace: 'nowrap' }}>{r.fps}</td>
                       <td class="mono" style={{ whiteSpace: 'nowrap' }}>
                         {r.ramMb} / {r.vramMb} MB
                       </td>
                       <td class="mono" style={{ whiteSpace: 'nowrap' }}>
-                        <span style={{ color: 'var(--cyan)' }}>↓ {formatSpeed(r.downBps)}</span>
+                        <span style={{ color: 'var(--net-down)' }}>↓ {formatSpeed(r.downBps)}</span>
                         {' / '}
-                        <span style={{ color: 'var(--purple)' }}>↑ {formatSpeed(r.upBps)}</span>
+                        <span style={{ color: 'var(--net-up)' }}>↑ {formatSpeed(r.upBps)}</span>
                       </td>
                     </tr>
                   ))}
@@ -447,9 +479,9 @@ export function LogViewerTab() {
               <table class="sensor-table">
                 <thead>
                   <tr>
-                    <th>Time</th>
-                    <th>Level</th>
-                    <th>Message</th>
+                    <th scope="col">Time</th>
+                    <th scope="col">Level</th>
+                    <th scope="col">Message</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -490,7 +522,7 @@ export function LogViewerTab() {
                 Previous
               </button>
               <span class="pill mono">
-                Page {safePage + 1} of {pageCount} ({startIdx + 1}–{Math.min(startIdx + PAGE_SIZE, totalCount)} of {totalCount})
+                Page {safePage + 1} of {pageCount} ({startIdx + 1}-{Math.min(startIdx + PAGE_SIZE, totalCount)} of {totalCount})
               </span>
               <button
                 type="button"

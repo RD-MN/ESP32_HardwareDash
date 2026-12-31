@@ -46,6 +46,15 @@ interface Props {
 
 const FONT_SIZES: FontSize[] = [12, 14, 16, 18, 20, 22, 24, 28, 32, 36];
 
+const WIDGET_LABELS: Record<WidgetType, string> = {
+  label: 'Label',
+  arc: 'Arc',
+  bar: 'Bar',
+  sparkline: 'Sparkline',
+  clock: 'Clock',
+  panel: 'Panel',
+};
+
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
@@ -55,6 +64,7 @@ function snap(v: number, grid: number): number {
 }
 
 function IntInput({
+  id,
   value,
   min,
   max,
@@ -62,6 +72,7 @@ function IntInput({
   resetKey,
   onCommit,
 }: {
+  id?: string;
   value: number;
   min?: number;
   max?: number;
@@ -78,6 +89,7 @@ function IntInput({
 
   return (
     <input
+      id={id}
       type="number"
       step={1}
       min={min}
@@ -266,7 +278,7 @@ export function EditorTab({
       if (bgFileInputRef.current) bgFileInputRef.current.value = '';
       onBgChanged();
       pushDraft({ ...draft, bg: `sd:${res.name}` });
-      setBgMsg(`Uploaded "${res.name}" — click Save to ESP32 to persist`);
+      setBgMsg(`Uploaded "${res.name}". Click Save to ESP32 to keep it.`);
     } catch (err) {
       setBgMsg(err instanceof Error ? err.message : 'Upload failed');
     } finally {
@@ -474,13 +486,14 @@ export function EditorTab({
 
   return (
     <div class="editor-grid">
-      <div class="glass-card">
+      <div class="card">
         <div class="card-title">
-          <span>Screen 1 Live Visual Editor ({draft.widgets.length}/24)</span>
+          <h1 class="card-heading">Screen 1 Editor ({draft.widgets.length}/24)</h1>
           <div class="row">
-            <label style={{ fontSize: '12px', color: 'var(--muted)' }}>
+            <label htmlFor="ed-grid-snap" style={{ fontSize: '12px', color: 'var(--muted)' }}>
               Grid:
               <select
+                id="ed-grid-snap"
                 value={gridSnap}
                 onChange={(e) => setGridSnap(Number((e.target as HTMLSelectElement).value))}
                 style={{ marginLeft: '6px' }}
@@ -500,10 +513,10 @@ export function EditorTab({
         <div class="row" style={{ marginBottom: '12px' }}>
           {(['label', 'arc', 'bar', 'sparkline', 'clock', 'panel'] as WidgetType[]).map((t) => (
             <button key={t} type="button" class="btn" onClick={() => addWidget(t)}>
-              + {t}
+              + {WIDGET_LABELS[t]}
             </button>
           ))}
-          {statusMsg && <span class="pill">{statusMsg}</span>}
+          {statusMsg && <span role="status" class="pill">{statusMsg}</span>}
         </div>
 
         <div ref={canvasHostRef} class="canvas-host" style={{ maxWidth: '640px' }}>
@@ -526,16 +539,17 @@ export function EditorTab({
 
         <div style={{ marginTop: '12px' }} class="row">
           <div class="field" style={{ marginBottom: 0 }}>
-            <label>Background Preset</label>
+            <label htmlFor="ed-bg-preset">Background Preset</label>
             <select
+              id="ed-bg-preset"
               value={draft.bg}
               onChange={(e) =>
                 pushDraft({ ...draft, bg: (e.target as HTMLSelectElement).value as BgPreset })
               }
             >
-              <option value="slate">Slate (Baked Flash)</option>
-              <option value="obsidian_gold">Obsidian Gold (Baked Flash)</option>
-              <option value="none">Solid Color Only</option>
+              <option value="slate">Slate (Built-in)</option>
+              <option value="obsidian_gold">Obsidian Gold (Built-in)</option>
+              <option value="none">Solid Color</option>
               {sdBgs.length > 0 && (
                 <optgroup label="SD Card Backgrounds">
                   {sdBgs.map((b) => (
@@ -551,8 +565,9 @@ export function EditorTab({
             </select>
           </div>
           <div class="field" style={{ marginBottom: 0 }}>
-            <label>Solid Background Color</label>
+            <label htmlFor="ed-bg-color">Solid Background Color</label>
             <input
+              id="ed-bg-color"
               type="color"
               value={draft.bg_color}
               onInput={(e) => pushDraft({ ...draft, bg_color: (e.target as HTMLInputElement).value })}
@@ -591,8 +606,9 @@ export function EditorTab({
           ) : (
             <div class="row" style={{ alignItems: 'flex-end' }}>
               <div class="field" style={{ marginBottom: 0, flex: '1 1 160px' }}>
-                <label>Image File (PNG/JPG/WebP/BMP/GIF)</label>
+                <label htmlFor="ed-sd-file">Image File (PNG/JPG/WebP/BMP/GIF)</label>
                 <input
+                  id="ed-sd-file"
                   ref={bgFileInputRef}
                   type="file"
                   accept="image/*"
@@ -614,8 +630,9 @@ export function EditorTab({
                 />
               </div>
               <div class="field" style={{ marginBottom: 0, width: '130px' }}>
-                <label>Name</label>
+                <label htmlFor="ed-sd-name">Name</label>
                 <input
+                  id="ed-sd-name"
                   type="text"
                   maxLength={24}
                   placeholder="my_bg"
@@ -625,8 +642,9 @@ export function EditorTab({
                 />
               </div>
               <div class="field" style={{ marginBottom: 0, width: '125px' }}>
-                <label>Fit</label>
+                <label htmlFor="ed-sd-fit">Fit</label>
                 <select
+                  id="ed-sd-fit"
                   disabled={bgBusy}
                   value={bgFit}
                   onChange={(e) =>
@@ -650,9 +668,9 @@ export function EditorTab({
         </div>
       </div>
 
-      <div class="glass-card">
+      <div class="card">
         <div class="card-title">
-          <span>{selected ? `Inspector · ${selected.type}` : 'Inspector'}</span>
+          <h2 class="section-heading">{selected ? `Inspector: ${WIDGET_LABELS[selected.type]}` : 'Inspector'}</h2>
           {selected && (
             <button type="button" class="btn danger" onClick={deleteSelected}>
               Delete
@@ -668,8 +686,9 @@ export function EditorTab({
           <div>
             <div class="field-2col">
               <div class="field">
-                <label>X</label>
+                <label htmlFor="ed-x">X</label>
                 <IntInput
+                  id="ed-x"
                   value={selected.x}
                   min={0}
                   max={320}
@@ -678,8 +697,9 @@ export function EditorTab({
                 />
               </div>
               <div class="field">
-                <label>Y</label>
+                <label htmlFor="ed-y">Y</label>
                 <IntInput
+                  id="ed-y"
                   value={selected.y}
                   min={0}
                   max={226}
@@ -688,8 +708,9 @@ export function EditorTab({
                 />
               </div>
               <div class="field">
-                <label>Width</label>
+                <label htmlFor="ed-w">Width</label>
                 <IntInput
+                  id="ed-w"
                   value={selected.w}
                   min={8}
                   max={320}
@@ -698,8 +719,9 @@ export function EditorTab({
                 />
               </div>
               <div class="field">
-                <label>Height</label>
+                <label htmlFor="ed-h">Height</label>
                 <IntInput
+                  id="ed-h"
                   value={selected.h}
                   min={8}
                   max={226}
@@ -711,8 +733,9 @@ export function EditorTab({
 
             {selected.type !== 'clock' && selected.type !== 'panel' && (
               <div class="field">
-                <label>Sensor Binding</label>
+                <label htmlFor="ed-sensor">Sensor Binding</label>
                 <SensorPicker
+                  id="ed-sensor"
                   value={selected.sensor}
                   allowStatic={selected.type === 'label'}
                   tree={sensorTree}
@@ -762,8 +785,9 @@ export function EditorTab({
 
             {selected.type === 'label' && !selected.sensor && (
               <div class="field">
-                <label>Static Text</label>
+                <label htmlFor="ed-static-text">Static Text</label>
                 <input
+                  id="ed-static-text"
                   type="text"
                   value={selected.text ?? ''}
                   onInput={(e) => updateWidget(selected.id, { text: (e.target as HTMLInputElement).value })}
@@ -788,8 +812,9 @@ export function EditorTab({
                   </div>
                   <div class="field-2col">
                     <div class="field" style={{ marginBottom: '6px' }}>
-                      <label>Prefix</label>
+                      <label htmlFor="ed-fmt-prefix">Prefix</label>
                       <input
+                        id="ed-fmt-prefix"
                         type="text"
                         placeholder="e.g. Ram: "
                         value={parsed.isStandard ? parsed.prefix : ''}
@@ -802,8 +827,9 @@ export function EditorTab({
                       />
                     </div>
                     <div class="field" style={{ marginBottom: '6px' }}>
-                      <label>Suffix / Unit</label>
+                      <label htmlFor="ed-fmt-suffix">Suffix / Unit</label>
                       <input
+                        id="ed-fmt-suffix"
                         type="text"
                         placeholder="e.g. °C"
                         value={parsed.isStandard ? parsed.suffix : ''}
@@ -817,8 +843,9 @@ export function EditorTab({
                     </div>
                   </div>
                   <div class="field" style={{ marginBottom: '6px' }}>
-                    <label>Decimals</label>
+                    <label htmlFor="ed-fmt-dec">Decimals</label>
                     <select
+                      id="ed-fmt-dec"
                       value={parsed.decimals}
                       onChange={(e) => {
                         const dec = Number((e.target as HTMLSelectElement).value) === 1 ? 1 : 0;
@@ -886,8 +913,9 @@ export function EditorTab({
               return (
                 <>
                   <div class="field">
-                    <label>Font Family</label>
+                    <label htmlFor="ed-font-family">Font Family</label>
                     <select
+                      id="ed-font-family"
                       value={selected.font_family ?? 'montserrat'}
                       onChange={(e) => {
                         const v = (e.target as HTMLSelectElement).value;
@@ -915,8 +943,9 @@ export function EditorTab({
                   </div>
                   <div class="field-2col">
                     <div class="field">
-                      <label>Font Size</label>
+                      <label htmlFor="ed-font-size">Font Size</label>
                       <select
+                        id="ed-font-size"
                         value={isCustom ? 'custom' : String(curSize)}
                         onChange={(e) => {
                           const v = (e.target as HTMLSelectElement).value;
@@ -935,19 +964,21 @@ export function EditorTab({
                       </select>
                       {isCustom && (
                         <IntInput
+                          id="ed-font-size-custom"
                           min={8}
                           max={64}
                           value={curSize}
-                          placeholder="8–64"
+                          placeholder="8-64"
                           resetKey={selected.id}
                           onCommit={(n) => updateWidget(selected.id, { font: clamp(n, 8, 64) })}
                         />
                       )}
                     </div>
                     <div class="field">
-                      <label>Align &amp; Style</label>
+                      <label htmlFor="ed-align">Align &amp; Style</label>
                       <div class="row" style={{ gap: '6px', flexWrap: 'nowrap' }}>
                         <select
+                          id="ed-align"
                           style={{ flex: '1 1 auto' }}
                           value={selected.align ?? 'left'}
                           onChange={(e) =>
@@ -989,8 +1020,9 @@ export function EditorTab({
 
             <div class="field-2col">
               <div class="field">
-                <label>Primary Color</label>
+                <label htmlFor="ed-color">Primary Color</label>
                 <input
+                  id="ed-color"
                   type="color"
                   value={selected.color ?? '#FFFFFF'}
                   onInput={(e) => updateWidget(selected.id, { color: (e.target as HTMLInputElement).value })}
@@ -998,8 +1030,9 @@ export function EditorTab({
               </div>
               {(selected.type === 'arc' || selected.type === 'bar' || selected.type === 'panel') && (
                 <div class="field">
-                  <label>Track / Border</label>
+                  <label htmlFor="ed-track">Track / Border</label>
                   <input
+                    id="ed-track"
                     type="color"
                     value={selected.track ?? '#515151'}
                     onInput={(e) => updateWidget(selected.id, { track: (e.target as HTMLInputElement).value })}
@@ -1012,16 +1045,18 @@ export function EditorTab({
               <>
                 <div class="field-2col">
                   <div class="field">
-                    <label>Min</label>
+                    <label htmlFor="ed-min">Min</label>
                     <IntInput
+                      id="ed-min"
                       value={selected.min ?? 0}
                       resetKey={selected.id}
                       onCommit={(n) => updateWidget(selected.id, { min: n })}
                     />
                   </div>
                   <div class="field">
-                    <label>Max</label>
+                    <label htmlFor="ed-max">Max</label>
                     <IntInput
+                      id="ed-max"
                       value={selected.max ?? 100}
                       resetKey={selected.id}
                       onCommit={(n) => updateWidget(selected.id, { max: n })}
@@ -1029,7 +1064,7 @@ export function EditorTab({
                   </div>
                 </div>
                 {isRangeInvalid(selected) && (
-                  <div style={{ color: 'var(--red)', fontSize: '12px', marginTop: '-4px', marginBottom: '8px' }}>
+                  <div role="alert" style={{ color: 'var(--err)', fontSize: '12px', marginTop: '-4px', marginBottom: '8px' }}>
                     Min must be less than Max.
                   </div>
                 )}

@@ -5,9 +5,18 @@ import { LogViewerTab } from './tabs/LogViewerTab';
 import { MirrorTab } from './tabs/MirrorTab';
 import { SensorsTab } from './tabs/SensorsTab';
 import { SettingsTab } from './tabs/SettingsTab';
-import type { AppConfig, DeviceStatus, FontFamilyItem, Layout, PortInfo, Screen3Data, WsEvent } from './types';
+import type { AppConfig, DeviceStatus, FontFamilyItem, Layout, PortInfo, Screen3Data, UiSettings, UiTheme, WsEvent } from './types';
+import { applyUiToDom, DEFAULT_UI, normalizeUiSettings, saveUiLocal, setWebUiBgImage, UI_THEMES } from './utils/appearance';
 
 type Tab = 'mirror' | 'sensors' | 'editor' | 'logs' | 'settings';
+
+const TAB_ITEMS: [Tab, string][] = [
+  ['mirror', 'Mirror'],
+  ['sensors', 'Sensors'],
+  ['editor', 'Editor'],
+  ['logs', 'Logs'],
+  ['settings', 'Settings'],
+];
 
 const EMPTY_S3: Screen3Data = { nic: 'NIC', down: 0, up: 0, down_pk: 0, up_pk: 0, unit: 'Mbps' };
 
@@ -19,6 +28,7 @@ export function App() {
   const [pinError, setPinError] = useState<string | null>(null);
 
   const [config, setConfig] = useState<AppConfig | null>(null);
+  const [ui, setUi] = useState<UiSettings>(DEFAULT_UI);
   const [previewLayout, setPreviewLayout] = useState<Layout | null>(null);
   const [layoutRev, setLayoutRev] = useState(0);
   const [device, setDevice] = useState<DeviceStatus>({
@@ -45,11 +55,55 @@ export function App() {
   const sparkHistRef = useRef<Record<string, number[]>>(Object.create(null));
   const wsRef = useRef<ReturnType<typeof createWsClient> | null>(null);
   const activeLayoutRef = useRef<Layout | null>(null);
+  const pinDialogRef = useRef<HTMLDialogElement>(null);
 
   const effectiveLayout = previewLayout ?? config?.layout ?? null;
   activeLayoutRef.current = effectiveLayout;
   const editorS1Data = useMemo(() => ({ ...liveValues, ...s1Data }), [liveValues, s1Data]);
   const activeBg = effectiveLayout?.bg ?? '';
+
+  useEffect(() => {
+    const label = TAB_ITEMS.find(([key]) => key === tab)?.[1] ?? 'Mirror';
+    document.title = `${label} | ESP32 Hardware Monitor`;
+  }, [tab]);
+
+  useEffect(() => {
+    const dlg = pinDialogRef.current;
+    if (!dlg) return;
+    if (needPin && !dlg.open) {
+      dlg.showModal();
+    } else if (!needPin && dlg.open) {
+      dlg.close();
+    }
+  }, [needPin]);
+
+  useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+    if (ui.bg_rev <= 0 || needPin) {
+      setWebUiBgImage(null);
+      return;
+    }
+    api
+      .fetchWebUiBackgroundUrl(ui.bg_rev)
+      .then((url) => {
+        if (!active) {
+          if (url) URL.revokeObjectURL(url);
+          return;
+        }
+        createdUrl = url;
+        setWebUiBgImage(url);
+      })
+      .catch(() => {
+        if (active) setWebUiBgImage(null);
+      });
+    return () => {
+      active = false;
+      setWebUiBgImage(null);
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [ui.bg_rev, needPin]);
+
   useEffect(() => {
     let active = true;
     let createdUrl: string | null = null;
@@ -92,12 +146,16 @@ export function App() {
 
   const loadBootstrap = useCallback(async () => {
     try {
-      const [cfg, st, fontList] = await Promise.all([
-        api.getConfig(),
+      const cfg = await api.getConfig();
+      const [st, fontList] = await Promise.all([
         api.status(),
         api.listFonts().catch(() => [] as FontFamilyItem[]),
       ]);
-      setConfig(cfg);
+      const normalizedUi = normalizeUiSettings(cfg.ui);
+      applyUiToDom(normalizedUi);
+      saveUiLocal(normalizedUi);
+      setUi(normalizedUi);
+      setConfig({ ...cfg, ui: normalizedUi });
       setPreviewLayout(null);
       setFonts(fontList);
       ensureWidgetFontsLoaded(cfg.layout.widgets, fontList);
@@ -115,6 +173,8 @@ export function App() {
     }
   }, []);
 
+  const authed = !needPin && config !== null;
+
   useEffect(() => {
     return onUnauthorized(() => {
       setNeedPin(true);
@@ -127,6 +187,10 @@ export function App() {
   useEffect(() => {
     if (needPin) return;
     loadBootstrap();
+  }, [loadBootstrap, needPin]);
+
+  useEffect(() => {
+    if (!authed) return;
     const timer = window.setInterval(async () => {
       try {
         const st = await api.status();
@@ -138,10 +202,10 @@ export function App() {
       }
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [loadBootstrap, needPin]);
+  }, [authed]);
 
   useEffect(() => {
-    if (needPin) {
+    if (!authed) {
       wsRef.current?.close();
       wsRef.current = null;
       return;
@@ -200,7 +264,7 @@ export function App() {
       client.close();
       if (wsRef.current === client) wsRef.current = null;
     };
-  }, [needPin]);
+  }, [authed]);
 
   const handleSwitchScreen = async (id: number) => {
     setDevice((prev) => ({ ...prev, active_screen: id }));
@@ -245,13 +309,57 @@ export function App() {
 
   const handleSaveConfig = async (next: AppConfig) => {
     const saved = await api.putConfig(next);
-    setConfig(saved);
+    const normalizedUi = normalizeUiSettings(saved.ui);
+    setUi(normalizedUi);
+    setConfig({ ...saved, ui: normalizedUi });
+  };
+
+  const handleUpdateUi = async (
+    patch: Partial<Pick<UiSettings, 'theme' | 'density' | 'bg_scrim' | 'corners' | 'card_opacity'>>
+  ) => {
+    const prev = ui;
+    const optimistic: UiSettings = normalizeUiSettings({ ...prev, ...patch, bg_rev: prev.bg_rev });
+    setUi(optimistic);
+    applyUiToDom(optimistic);
+    saveUiLocal(optimistic);
+    try {
+      const saved = normalizeUiSettings(
+        await api.putUi({
+          theme: optimistic.theme,
+          density: optimistic.density,
+          bg_scrim: optimistic.bg_scrim,
+          corners: optimistic.corners,
+          card_opacity: optimistic.card_opacity,
+        })
+      );
+      setUi(saved);
+      applyUiToDom(saved);
+      saveUiLocal(saved);
+      setConfig((cfg) => (cfg ? { ...cfg, ui: saved } : cfg));
+    } catch (err) {
+      setUi(prev);
+      applyUiToDom(prev);
+      saveUiLocal(prev);
+      throw err;
+    }
+  };
+
+  const handleUiReplaced = (nextUi: UiSettings) => {
+    const normalized = normalizeUiSettings(nextUi);
+    setUi(normalized);
+    applyUiToDom(normalized);
+    saveUiLocal(normalized);
+    setConfig((cfg) => (cfg ? { ...cfg, ui: normalized } : cfg));
   };
 
   const submitPin = async (e: Event) => {
     e.preventDefault();
     setPinError(null);
     const candidate = pinInput.trim();
+    if (!candidate) {
+      setPinError('Enter PIN');
+      return;
+    }
     try {
       await api.verifyPin(candidate);
       setSavedPin(candidate);
@@ -270,23 +378,16 @@ export function App() {
     <div class="shell">
       <header class="topbar">
         <div class="brand">
-          <div class="brand-dot" />
           <span>ESP32 Hardware Monitor</span>
-          <span style={{ color: 'var(--muted)', fontSize: '12px', fontWeight: 500 }}>ESP32 Web UI</span>
         </div>
 
-        <nav class="nav-tabs">
-          {([
-            ['mirror', 'Display Mirror'],
-            ['sensors', 'All Sensors'],
-            ['editor', 'Screen 1 Editor'],
-            ['logs', 'Log Viewer'],
-            ['settings', 'Settings & SD Logs'],
-          ] as [Tab, string][]).map(([key, label]) => (
+        <nav class="nav-tabs" aria-label="Primary">
+          {TAB_ITEMS.map(([key, label]) => (
             <button
               key={key}
               type="button"
               class={`tab-btn ${tab === key ? 'active' : ''}`}
+              aria-current={tab === key ? 'page' : undefined}
               onClick={() => {
                 if (tab === 'editor' && key !== 'editor') {
                   setPreviewLayout(null);
@@ -300,107 +401,139 @@ export function App() {
           ))}
         </nav>
 
-        <div class="row">
+        <div class="topbar-meta">
+          <label htmlFor="topbar-theme" class="visually-hidden">
+            Theme
+          </label>
+          <select
+            id="topbar-theme"
+            class="topbar-theme-select"
+            aria-label="Theme"
+            value={ui.theme}
+            onChange={(e) => {
+              const theme = (e.target as HTMLSelectElement).value as UiTheme;
+              handleUpdateUi({ theme }).catch(() => {});
+            }}
+          >
+            {UI_THEMES.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </select>
           <span class="pill">
-            <span class={`dot ${device.connected ? 'ok' : 'off'}`} />
+            <span class={`dot ${device.connected ? 'ok' : 'off'}`} aria-hidden="true" />
             {device.connected ? `ESP32 ${device.port}` : 'ESP32 Offline'}
           </span>
           <span class="pill">
-            <span class={`dot ${wsOpen ? 'ok' : 'off'}`} />
+            <span class={`dot ${wsOpen ? 'ok' : 'off'}`} aria-hidden="true" />
             {wsOpen ? 'Live' : 'Reconnecting'}
           </span>
         </div>
       </header>
 
-      {!config ? (
-        <div class="glass-card" style={{ textAlign: 'center', padding: '32px', color: 'var(--muted)' }}>
-          Loading host configuration...
-        </div>
-      ) : (
-        <>
-          {tab === 'mirror' && (
-            <MirrorTab
-              device={device}
-              layout={previewLayout ?? config.layout}
-              s1Data={previewLayout ? editorS1Data : s1Data}
-              s2Rows={s2Rows}
-              s3Data={s3Data}
-              downHistory={downHist}
-              upHistory={upHist}
-              sparkHistories={sparkHistRef.current}
-              customBgUrl={customBgUrl}
-              onSwitchScreen={handleSwitchScreen}
-            />
-          )}
-          {tab === 'sensors' && (
-            <SensorsTab
-              config={config}
-              liveValues={liveValues}
-              onSubscribeAll={handleSubscribeAll}
-              onSaveConfig={handleSaveConfig}
-            />
-          )}
-          {tab === 'editor' && (
-            <EditorTab
-              layout={config.layout}
-              layoutRev={layoutRev}
-              s1Data={editorS1Data}
-              liveValues={liveValues}
-              slotMappings={config.slot_mappings}
-              s3Data={s3Data}
-              sparkHistories={sparkHistRef.current}
-              fonts={fonts}
-              customBgUrl={customBgUrl}
-              sdOk={device.sd_ok}
-              connected={device.connected}
-              onSubscribeAll={handleSubscribeAll}
-              onBgChanged={handleServerLayoutOrBgChange}
-              onLayoutReplaced={handleServerLayoutOrBgChange}
-              onLivePreview={handleLivePreview}
-              onSaveLayout={handleSaveLayout}
-              onResetLayout={handleResetLayout}
-            />
-          )}
-          {tab === 'logs' && <LogViewerTab />}
-          {tab === 'settings' && (
-            <SettingsTab
-              config={config}
-              ports={ports}
-              nics={nics}
-              onSaveConfig={handleSaveConfig}
-              onSdWiped={handleServerLayoutOrBgChange}
-            />
-          )}
-        </>
-      )}
-
-      {needPin && (
-        <div class="modal-backdrop">
-          <form class="glass-card" onSubmit={submitPin} style={{ width: '320px' }}>
-            <div class="card-title">LAN PIN Required</div>
-            <div class="field">
-              <label>Enter PIN configured in Host Settings</label>
-              <input
-                type="password"
-                autofocus
-                value={pinInput}
-                onInput={(e) => {
-                  setPinError(null);
-                  setPinInput((e.target as HTMLInputElement).value);
-                }}
+      <main id="main-content">
+        {!config ? (
+          <div class="card" style={{ textAlign: 'center', padding: '32px', color: 'var(--muted)' }}>
+            Loading host configuration...
+          </div>
+        ) : (
+          <>
+            {tab === 'mirror' && (
+              <MirrorTab
+                device={device}
+                layout={previewLayout ?? config.layout}
+                s1Data={previewLayout ? editorS1Data : s1Data}
+                s2Rows={s2Rows}
+                s3Data={s3Data}
+                downHistory={downHist}
+                upHistory={upHist}
+                sparkHistories={sparkHistRef.current}
+                customBgUrl={customBgUrl}
+                onSwitchScreen={handleSwitchScreen}
               />
-            </div>
-            {pinError && (
-              <div style={{ color: 'var(--red)', fontSize: '12.5px', marginBottom: '10px' }}>
-                {pinError}
-              </div>
             )}
-            <button type="submit" class="btn primary" style={{ width: '100%' }}>
-              Unlock Dashboard
-            </button>
-          </form>
-        </div>
-      )}
+            {tab === 'sensors' && (
+              <SensorsTab
+                config={config}
+                liveValues={liveValues}
+                onSubscribeAll={handleSubscribeAll}
+                onSaveConfig={handleSaveConfig}
+              />
+            )}
+            {tab === 'editor' && (
+              <EditorTab
+                layout={config.layout}
+                layoutRev={layoutRev}
+                s1Data={editorS1Data}
+                liveValues={liveValues}
+                slotMappings={config.slot_mappings}
+                s3Data={s3Data}
+                sparkHistories={sparkHistRef.current}
+                fonts={fonts}
+                customBgUrl={customBgUrl}
+                sdOk={device.sd_ok}
+                connected={device.connected}
+                onSubscribeAll={handleSubscribeAll}
+                onBgChanged={handleServerLayoutOrBgChange}
+                onLayoutReplaced={handleServerLayoutOrBgChange}
+                onLivePreview={handleLivePreview}
+                onSaveLayout={handleSaveLayout}
+                onResetLayout={handleResetLayout}
+              />
+            )}
+            {tab === 'logs' && <LogViewerTab />}
+            {tab === 'settings' && (
+              <SettingsTab
+                config={config}
+                ui={ui}
+                ports={ports}
+                nics={nics}
+                onSaveConfig={handleSaveConfig}
+                onUpdateUi={handleUpdateUi}
+                onUiReplaced={handleUiReplaced}
+                onSdWiped={handleServerLayoutOrBgChange}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      <dialog
+        ref={pinDialogRef}
+        class="pin-dialog"
+        aria-labelledby="pin-dialog-title"
+        onCancel={(e) => {
+          if (needPin) e.preventDefault();
+        }}
+      >
+        <form class="pin-dialog-form" onSubmit={submitPin}>
+          <h2 id="pin-dialog-title" class="card-title">LAN PIN Required</h2>
+          <div class="field">
+            <label htmlFor="lan-pin-unlock">Enter PIN configured in Settings</label>
+            <input
+              id="lan-pin-unlock"
+              type="password"
+              inputMode="numeric"
+              autocomplete="one-time-code"
+              autofocus
+              value={pinInput}
+              onInput={(e) => {
+                setPinError(null);
+                setPinInput((e.target as HTMLInputElement).value);
+              }}
+            />
+          </div>
+          {pinError && (
+            <div role="alert" style={{ color: 'var(--err)', fontSize: '12.5px', marginBottom: '10px' }}>
+              {pinError}
+            </div>
+          )}
+          <button type="submit" class="btn primary" style={{ width: '100%' }}>
+            Unlock Dashboard
+          </button>
+        </form>
+      </dialog>
     </div>
   );
 }

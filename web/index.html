@@ -1,9 +1,35 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="slate_dark" data-density="comfortable" data-corners="rounded">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ESP32 Hardware Monitor — ESP32 Web UI</title>
+    <meta name="color-scheme" content="dark light" />
+    <title>ESP32 Hardware Monitor</title>
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('esp32_hwm_ui_v1');
+          if (!raw) return;
+          var ui = JSON.parse(raw);
+          var themes = ['slate_dark', 'clean_light', 'obsidian_gold', 'nord_graphite', 'high_contrast'];
+          var corners = ['sharp', 'rounded', 'soft'];
+          var root = document.documentElement;
+          if (ui && themes.indexOf(ui.theme) !== -1) root.dataset.theme = ui.theme;
+          if (ui && (ui.density === 'comfortable' || ui.density === 'compact')) {
+            root.dataset.density = ui.density;
+          }
+          if (ui && corners.indexOf(ui.corners) !== -1) root.dataset.corners = ui.corners;
+          var s = Number(ui && ui.bg_scrim);
+          if (Number.isFinite(s) && s >= 40 && s <= 95) {
+            root.style.setProperty('--bg-scrim', (Math.round(s) / 100).toFixed(2));
+          }
+          var o = Number(ui && ui.card_opacity);
+          if (Number.isFinite(o) && o >= 55 && o <= 100) {
+            root.style.setProperty('--card-opacity', (Math.round(o) / 100).toFixed(2));
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="app"></div>

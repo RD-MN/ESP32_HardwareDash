@@ -46,7 +46,6 @@ export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }:
     };
   }, [onSubscribeAll]);
 
-  // Update min/max tracker
   for (const [k, v] of Object.entries(liveValues)) {
     if (!Object.hasOwn(statsRef.current, k)) {
       statsRef.current[k] = { min: v, max: v };
@@ -94,13 +93,17 @@ export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }:
   };
 
   return (
-    <div class="glass-card">
+    <div class="card">
       <div class="card-title">
-        <span>All Hardware Sensors (LibreHardwareMonitor)</span>
+        <h1 class="card-heading">Hardware Sensors</h1>
         <div class="row">
-          {actionErr && <span class="pill" style={{ color: 'var(--red)' }}>{actionErr}</span>}
-          <span class="pill">Pinned to Screen 2: {config.pinned_sensors.length}/24</span>
+          {actionErr && (
+            <span role="alert" class="pill" style={{ color: 'var(--err)' }}>{actionErr}</span>
+          )}
+          <span class="pill">Pinned: {config.pinned_sensors.length}/24</span>
+          <label htmlFor="sensor-filter" class="visually-hidden">Filter sensors</label>
           <input
+            id="sensor-filter"
             type="search"
             placeholder="Filter sensors..."
             value={search}
@@ -111,82 +114,89 @@ export function SensorsTab({ config, liveValues, onSubscribeAll, onSaveConfig }:
       </div>
 
       {tree.length === 0 ? (
-        <div style={{ padding: '24px', color: 'var(--muted)', textAlign: 'center' }}>
-          Polling full LHM sensor tree... (Ensure host is running elevated for CPU temps/wattage)
+        <div style={{ padding: '24px', color: 'var(--muted)', textAlign: 'center', fontSize: '13.5px' }}>
+          Waiting for sensor data. Run the host as Administrator for CPU temperatures and power readings.
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
           {[...tree]
             .sort((a, b) => hwSortRank(a.hw_type) - hwSortRank(b.hw_type) || a.hw.localeCompare(b.hw))
             .map((node) => {
-            const sensors = node.sensors.filter(
-              (s) =>
-                !q ||
-                node.hw.toLowerCase().includes(q) ||
-                s.name.toLowerCase().includes(q) ||
-                s.key.toLowerCase().includes(q)
-            );
-            if (sensors.length === 0) return null;
+              const sensors = node.sensors.filter(
+                (s) =>
+                  !q ||
+                  node.hw.toLowerCase().includes(q) ||
+                  s.name.toLowerCase().includes(q) ||
+                  s.key.toLowerCase().includes(q)
+              );
+              if (sensors.length === 0) return null;
 
-            return (
-              <details key={`${node.hw_type}:${node.hw}`} open class="glass-card" style={{ padding: '10px 14px' }}>
-                <summary style={{ cursor: 'pointer', fontWeight: 700, fontSize: '13.5px', padding: '4px 0' }}>
-                  {node.hw} <span style={{ color: 'var(--muted)', fontWeight: 500 }}>({node.hw_type})</span>
-                </summary>
-                <div class="table-scroll">
-                <table class="sensor-table">
-                  <thead>
-                    <tr>
-                      <th>Sensor</th>
-                      <th>Type</th>
-                      <th>Value</th>
-                      <th>Min / Max</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {sensors.map((s) => {
-                      const val = Object.hasOwn(liveValues, s.key) ? liveValues[s.key] : s.val;
-                      const st = Object.hasOwn(statsRef.current, s.key)
-                        ? statsRef.current[s.key]
-                        : { min: val, max: val };
-                      const isPinned = pinnedSet.has(s.key);
-                      return (
-                        <tr key={s.key}>
-                          <td>
-                            <div>{s.name}</div>
-                            <div class="mono" style={{ fontSize: '11px', color: 'var(--muted)' }}>{s.key}</div>
-                          </td>
-                          <td style={{ color: 'var(--muted)' }}>{s.type}</td>
-                          <td class="mono" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
-                            {val} {s.unit}
-                          </td>
-                          <td class="mono" style={{ color: 'var(--muted)', fontSize: '12px', whiteSpace: 'nowrap' }}>
-                            {st.min} / {st.max}
-                          </td>
-                          <td>
-                            <div class="row" style={{ gap: '6px' }}>
-                              <button
-                                type="button"
-                                class={`btn ${isPinned ? 'primary' : ''}`}
-                                onClick={() => togglePin(s.key, s.name, s.unit)}
-                              >
-                                {isPinned ? 'Pinned' : 'Pin S2'}
-                              </button>
-                              <button type="button" class="btn" onClick={() => copyKey(s.key)}>
-                                {copiedKey === s.key ? 'Copied' : 'Copy Key'}
-                              </button>
-                            </div>
-                          </td>
+              return (
+                <details key={`${node.hw_type}:${node.hw}`} open class="card-inset">
+                  <summary style={{ cursor: 'pointer', fontWeight: 700, fontSize: '13.5px', padding: '4px 0' }}>
+                    {node.hw} <span class="muted" style={{ fontWeight: 500 }}>({node.hw_type})</span>
+                  </summary>
+                  <div class="table-scroll">
+                    <table class="sensor-table sensors-list-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Sensor</th>
+                          <th scope="col">Type</th>
+                          <th scope="col">Value</th>
+                          <th scope="col">Min / Max</th>
+                          <th scope="col">Actions</th>
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-                </div>
-              </details>
-            );
-          })}
+                      </thead>
+                      <tbody>
+                        {sensors.map((s) => {
+                          const val = Object.hasOwn(liveValues, s.key) ? liveValues[s.key] : s.val;
+                          const st = Object.hasOwn(statsRef.current, s.key)
+                            ? statsRef.current[s.key]
+                            : { min: val, max: val };
+                          const isPinned = pinnedSet.has(s.key);
+                          return (
+                            <tr key={s.key}>
+                              <td class="sensor-cell-name">
+                                <div>{s.name}</div>
+                                <div class="mono muted sensor-key">{s.key}</div>
+                              </td>
+                              <td class="muted sensor-cell-type">{s.type}</td>
+                              <td class="mono sensor-cell-val" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                                {val} {s.unit}
+                              </td>
+                              <td class="mono muted sensor-cell-minmax" style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>
+                                {st.min} / {st.max}
+                              </td>
+                              <td class="sensor-cell-actions">
+                                <div class="row" style={{ gap: '6px' }}>
+                                  <button
+                                    type="button"
+                                    class={`btn ${isPinned ? 'primary' : ''}`}
+                                    aria-pressed={isPinned}
+                                    aria-label={`${isPinned ? 'Unpin' : 'Pin'} ${s.name} (${node.hw})`}
+                                    onClick={() => togglePin(s.key, s.name, s.unit)}
+                                  >
+                                    {isPinned ? 'Pinned' : 'Pin'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="btn"
+                                    aria-label={`Copy key for ${s.name} (${node.hw})`}
+                                    onClick={() => copyKey(s.key)}
+                                  >
+                                    {copiedKey === s.key ? 'Copied' : 'Copy Key'}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
+              );
+            })}
         </div>
       )}
     </div>

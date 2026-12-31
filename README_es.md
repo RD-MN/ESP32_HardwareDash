@@ -134,11 +134,11 @@ Al iniciar, el host busca puertos serie disponibles (priorizando `CH340`, `CP210
 
 Pestañas de la Web UI:
 
-1. **Display Mirror:** Espejo en escala 1× / 2× / 3× sincronizado en ambos sentidos con la pantalla física (`scr`), junto con versión de firmware, puerto COM, versión de layout y uso de microSD.
-2. **All Sensors:** Lista completa de LibreHardwareMonitor ordenada con **CPU** y **GPU** al principio, filtro de búsqueda, botón `Copy Key` y `Pin S2` para fijar filas en Pantalla 2.
-3. **Screen 1 Editor:** Editor visual con ajuste a grilla (`1/4/8 px`), barra de widgets (`label`, `arc`, `bar`, `sparkline`, `clock`, `panel`, máx. 24), constructor intuitivo **Display Format** (prefijo, decimales, sufijo, chips de unidad, vista previa y plantilla avanzada colapsable), tamaños de fuente personalizados (`8–64 px`), catálogo de fuentes de Windows + estilos **B** / *I* sincronizados a LittleFS (`/fonts/`, hasta `160 KB` por fuente), previsualización en vivo (`150 ms`), fondos integrados (`Slate`, `Obsidian Gold`), color sólido, hasta `10` fondos personalizados en microSD (`Cover` / `Contain`), `Reset Default` y `Save to ESP32`.
-4. **Log Viewer:** Permite elegir entre `Telemetry` (`log_*.csv`) y `Events` (`events.log` / `events.prev.log`), carga los últimos `64 KB` de forma rápida (con botón **Load Full File** si está recortado), muestra tablas formateadas con fecha/hora local y actualiza incrementos cada **5 segundos** sin congelar la pantalla del ESP32.
-5. **Settings & SD Logs:** Configuración de puerto COM (muestra puertos desconectados guardados como `(offline)`), baudios (`460800` / `115200`), frecuencia de sondeo, adaptador/unidad de red, tiempos/brillo de retroiluminación, intervalo de SD, `Allow LAN` (`0.0.0.0:8787`, requiere reiniciar; exige un `LAN PIN` de 4–8 dígitos con bloqueo tras 5 intentos), `Run on Startup` (Programador de Tareas COM con retraso de `5s` y reconciliación de ruta), descarga completa de CSV/logs y `Wipe SD Card`.
+1. **Mirror:** Espejo en escala 1× / 2× / 3× sincronizado en ambos sentidos con la pantalla física (`scr`), junto con un resumen semántico del dispositivo (`Serial Port`, `Firmware`, `SD Card`, `Layout`).
+2. **Sensors:** Lista completa de LibreHardwareMonitor ordenada con **CPU** y **GPU** al principio, filtro de búsqueda, botón `Copy Key` y `Pin` para fijar filas en Pantalla 2. En pantallas estrechas se adapta a filas compactas de 2 columnas.
+3. **Editor:** Editor visual con ajuste a grilla (`1/4/8 px`), barra de widgets (`Label`, `Arc`, `Bar`, `Sparkline`, `Clock`, `Panel`, máx. 24), constructor intuitivo **Display Format** (prefijo, decimales, sufijo, chips de unidad, vista previa y plantilla avanzada colapsable), tamaños de fuente personalizados (`8–64 px`), catálogo de fuentes de Windows + estilos **B** / *I* sincronizados a LittleFS (`/fonts/`, hasta `160 KB` por fuente), previsualización en vivo (`150 ms`), fondos integrados (`Slate`, `Obsidian Gold`), color sólido, hasta `10` fondos personalizados en microSD (`Cover` / `Contain`), `Reset Default` y `Save to ESP32`.
+4. **Logs:** Permite elegir entre `Telemetry` (`log_*.csv`) y `Events` (`events.log` / `events.prev.log`), carga los últimos `64 KB` de forma rápida (con botón **Load Full File** si está recortado), incluye descarga directa (`Download CSV` / `Download Log`), muestra tablas formateadas con fecha/hora local y actualiza incrementos cada **5 segundos** sin congelar la pantalla del ESP32.
+5. **Settings:** Ajustes unificados de hardware (`Serial & Polling` y `Backlight & System` bajo una sola barra `Save Settings`: puerto COM mostrando puertos desconectados como `(offline)`, baudios `460800` / `115200`, frecuencia de sondeo, adaptador/unidad de red, tiempos/brillo de retroiluminación, intervalo de SD, `Allow LAN` con `LAN PIN` de 4–8 dígitos y bloqueo tras 5 intentos, y `Run on Startup`), tarjeta **Appearance** (5 temas mate: `Slate Dark`, `Clean Light`, `Obsidian Gold`, `Nord Graphite`, `High Contrast`, `Table Density`, `Corners`, fondo personalizado de la Web UI con `Background Dim` y `Box Opacity`, y `Reset Appearance`) y **SD Card Maintenance** (`Wipe SD Card`).
 
 ### Registro Circular en microSD
 
@@ -155,7 +155,7 @@ Pestañas de la Web UI:
 
 | Síntoma | Causa Probable | Solución |
 | :--- | :--- | :--- |
-| **ESP32 aparece `Offline` / sin puerto COM** | Falta driver USB-UART o baudios distintos (`460800` por defecto vs `115200`) | Instala el driver CH340/CP210x, revisa el puerto COM en el Administrador de Dispositivos o selecciónalo en `Settings & SD Logs`. |
+| **ESP32 aparece `Offline` / sin puerto COM** | Falta driver USB-UART o baudios distintos (`460800` por defecto vs `115200`) | Instala el driver CH340/CP210x, revisa el puerto COM en el Administrador de Dispositivos o selecciónalo en `Settings`. |
 | **Temperatura o vatios de CPU en `0` / ausentes** | Sin privilegios de Administrador o driver PawnIO bloqueado | Ejecuta `esp32-hwm-host.exe` como Administrador (la versión release incluye manifiesto `requireAdministrator`). |
 | **La pantalla se atenúa o apaga con el PC encendido** | Host cerrado, cable USB desconectado o corte serie | Comportamiento de aviso esperado; verifica el estado en la bandeja del sistema y el cable USB. |
 | **Otro dispositivo en la red no abre la Web UI** | `Allow LAN` desactivado, falta reinicio o Firewall de Windows bloqueando TCP `8787` | Activa `Allow LAN`, reinicia la app host y permite el puerto TCP `8787` en Windows Defender Firewall. |
@@ -182,7 +182,7 @@ El flujo de GitHub Actions en [`.github/workflows/ci.yml`](.github/workflows/ci.
 
 CI no ejecuta pruebas end-to-end en navegador, sondeo real de sensores en `lhm-bridge`, ejecución del instalador de Windows ni pruebas sobre hardware físico ESP32.
 
-### Pruebas Manuales (`v2.0.6`–`v2.0.7`)
+### Pruebas Manuales (`v2.0.6`–`v2.0.8`)
 
 **Entorno de prueba:** `Windows 11 Pro` (compilación `26300`), `ESP32-2432S028R` de un solo USB-C (táctil resistivo), microSD de `2 GB` en FAT32 y `460800` baudios (con prueba de ida y vuelta a `115200` en `v2.0.7`).
 
@@ -190,19 +190,20 @@ En ese entorno, probé y verifiqué:
 
 - Flasheo del firmware al ESP32 y salida de pantalla.
 - Las tres pantallas del ESP32, navegación táctil resistiva y reposo/reactivación de pantalla por serie.
-- Todas las páginas de la Web UI (Display Mirror, All Sensors, Screen 1 Editor, Log Viewer, Settings & SD Logs) en `1280×900` y `390×844` sin errores HTTP.
-- Edición en Screen 1 Editor para mover elementos, editar etiquetas y cambiar fuentes y fondos; en `v2.0.7`, verifiqué el selector `SensorPicker` agrupado por componente (valores en vivo, búsqueda, `Escape`), vista previa en vivo con una clave de 55 caracteres en `+ bar`, estabilidad de `IntInput` durante ticks de telemetría y validación inline de `Min >= Max`.
+- Todas las pestañas de la Web UI (`Mirror`, `Sensors`, `Editor`, `Logs`, `Settings`) en `1280×900` y `390×844` sin errores HTTP ni desbordamiento horizontal (`Mirror` escala dentro de la tarjeta y `Sensors` usa filas compactas de 2 columnas en móvil).
+- En `v2.0.8`, los 5 temas mate (manteniendo `DisplayCanvas` oscuro en `Clean Light`), `Table Density` (`Comfortable` / `Compact`), `Corners` (`Sharp` / `Rounded` / `Soft`), carga de fondo personalizado para la Web UI, `Background Dim`, `Box Opacity`, persistencia al recargar, `Clear` y `Reset Appearance`.
+- Edición en `Editor` para mover elementos, editar etiquetas y cambiar fuentes y fondos; en `v2.0.7`, verifiqué el selector `SensorPicker` agrupado por componente (valores en vivo, búsqueda, `Escape`), vista previa en vivo con una clave de 55 caracteres en `+ Bar`, estabilidad de `IntInput` durante ticks de telemetría y validación inline de `Min >= Max`.
 - Persistencia de diseños, fuentes, fondos y ajustes tras reiniciar el host y apagar/encender el ESP32.
 - Lecturas de sensores en vivo (el ESP32 muestra un valor de FPS, aunque no se verificó por separado si proviene exactamente de RTSS) y recuperación tras desconectar/reconectar USB, reiniciar el host y reiniciar el ESP32.
 - Cambio de ida y vuelta `460800` ↔ `115200` baudios reconectando correctamente (`~4 s` por sentido) con telemetría en vivo continua.
 - Registro en microSD, visor de logs, comportamiento ante tarjeta ausente o ilegible y `Wipe SD Card`.
-- Acceso LAN, protección por PIN y acceso solo local con `Allow LAN` desactivado.
+- Acceso LAN, protección por PIN (incluida la corrección de `v2.0.8` para que las peticiones sin PIN no consuman el bloqueo tras 5 intentos) y acceso solo local con `Allow LAN` desactivado.
 - `Run at Startup`.
 - Instalador de Windows, actualización en sitio conservando ajustes, desinstalación y `ESP32_Hardware_Monitor_v2_Portable_win-x64.zip`.
 
 ### Problemas Conocidos y Límites de Verificación
 
-No se observaron problemas críticos abiertos en la revisión de `v2.0.7`. Los problemas previos de `v2.0.6` (pantalla negra en `115200` baudios y asociación de sensores / min-max en Screen 1 Editor) quedaron corregidos en `v2.0.7`.
+No se observaron problemas críticos abiertos en la revisión de `v2.0.8`. Los problemas previos de `v2.0.6` (pantalla negra en `115200` baudios y asociación de sensores / min-max en Screen 1 Editor) quedaron corregidos en `v2.0.7`, y el bloqueo prematuro del PIN LAN quedó corregido en `v2.0.8`.
 
 **No probado en esta pasada:**
 
@@ -217,6 +218,6 @@ No se observaron problemas críticos abiertos en la revisión de `v2.0.7`. Los p
 > **Proyecto Hobby:** Desarrollado y mantenido como proyecto open-source personal con asistencia de IA y pruebas sobre hardware físico `ESP32-2432S028R`. Se entrega tal cual, sin garantías; revisa y prueba antes de depender de él para alertas térmicas.
 
 - **Contribuir:** Consulta [`CONTRIBUTING.md`](CONTRIBUTING.md) para requisitos de compilación y guía de PRs.
-- **Historial de Cambios:** Consulta [`CHANGELOG.md`](CHANGELOG.md) para ver el detalle desde `v2.0.7` hasta `v1.0.0`.
+- **Historial de Cambios:** Consulta [`CHANGELOG.md`](CHANGELOG.md) para ver el detalle desde `v2.0.8` hasta `v1.0.0`.
 - **Licencia del Proyecto:** [`MIT License`](LICENSE) © 2026 RD-MN.
 - **Licencias de Terceros:** Consulta [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) (`LibreHardwareMonitorLib` MPL-2.0, `LVGL` MIT, `arduino-esp32` LGPL-2.1, `TFT_eSPI`, `ArduinoJson`, crates Rust y paquetes Preact).

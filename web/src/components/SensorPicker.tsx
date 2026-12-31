@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { HardwareNode, SlotMapping } from '../types';
 
 interface Props {
+  id?: string;
   value: string | undefined;
   allowStatic: boolean;
   tree: HardwareNode[];
@@ -97,17 +98,17 @@ function hwGroupRank(node: HardwareNode): number {
 }
 
 function hwGroupLabel(node: HardwareNode): string {
-  if (node.hw_type === 'Cpu') return `CPU — ${node.hw}`;
-  if (node.hw_type.startsWith('Gpu')) return `GPU — ${node.hw}`;
-  if (node.hw_type === 'Memory') return `RAM / Memory — ${node.hw}`;
+  if (node.hw_type === 'Cpu') return `CPU: ${node.hw}`;
+  if (node.hw_type.startsWith('Gpu')) return `GPU: ${node.hw}`;
+  if (node.hw_type === 'Memory') return `RAM / Memory: ${node.hw}`;
   if (node.hw_type === 'Network') {
     return isVirtualNetworkAdapter(node.hw)
-      ? `Virtual / Filter Network — ${node.hw}`
-      : `Network — ${node.hw}`;
+      ? `Virtual / Filter Network: ${node.hw}`
+      : `Network: ${node.hw}`;
   }
-  if (node.hw_type === 'Storage') return `Disk — ${node.hw}`;
-  if (node.hw_type === 'Motherboard') return `Motherboard & Fans — ${node.hw}`;
-  return `${node.hw_type} — ${node.hw}`;
+  if (node.hw_type === 'Storage') return `Disk: ${node.hw}`;
+  if (node.hw_type === 'Motherboard') return `Motherboard & Fans: ${node.hw}`;
+  return `${node.hw_type}: ${node.hw}`;
 }
 
 function sensorTypeRank(sensorType: string): number {
@@ -166,6 +167,7 @@ function formatOptionValue(
 }
 
 export function SensorPicker({
+  id,
   value,
   allowStatic,
   tree,
@@ -284,6 +286,7 @@ export function SensorPicker({
   return (
     <div class="sensor-picker" ref={rootRef}>
       <button
+        id={id}
         type="button"
         class="sensor-picker-trigger"
         onClick={() => setOpen((prev) => !prev)}
